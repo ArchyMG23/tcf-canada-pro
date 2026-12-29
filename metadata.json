@@ -1,0 +1,6 @@
+{
+  "name": "TCF CANADA PRO",
+  "description": "Structured TCF Canada examination preparation platform with Compréhension orale, Compréhension écrite, Expression orale, Expression écrite simulators, NCLC reference calculator, candidate tracking, and administration console.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

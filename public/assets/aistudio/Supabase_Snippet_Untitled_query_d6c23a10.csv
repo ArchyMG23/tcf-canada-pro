@@ -1,0 +1,101 @@
+table_name,column_name,data_type,is_nullable
+admin_activity_logs,id,uuid,NO
+admin_activity_logs,admin_id,uuid,YES
+admin_activity_logs,action,text,NO
+admin_activity_logs,entity_type,text,NO
+admin_activity_logs,entity_id,uuid,YES
+admin_activity_logs,details,jsonb,NO
+admin_activity_logs,created_at,timestamp with time zone,NO
+correction_items,id,uuid,NO
+correction_items,correction_id,uuid,NO
+correction_items,exercise_id,uuid,NO
+correction_items,question_id,uuid,NO
+correction_items,correct_answer,text,YES
+correction_items,explanation,text,YES
+correction_items,points,numeric,YES
+correction_items,display_order,integer,NO
+correction_items,created_at,timestamp with time zone,NO
+correction_media,id,uuid,NO
+correction_media,correction_id,uuid,NO
+correction_media,correction_item_id,uuid,YES
+correction_media,file_name,text,NO
+correction_media,storage_path,text,NO
+correction_media,mime_type,text,NO
+correction_media,file_size,bigint,YES
+correction_media,media_type,text,NO
+correction_media,alt_text,text,YES
+correction_media,display_order,integer,NO
+correction_media,created_at,timestamp with time zone,NO
+corrections,id,uuid,NO
+corrections,exercise_id,uuid,NO
+corrections,title,text,NO
+corrections,general_explanation,text,YES
+corrections,correction_type,text,NO
+corrections,status,text,NO
+corrections,created_by,uuid,YES
+corrections,created_at,timestamp with time zone,NO
+corrections,updated_at,timestamp with time zone,NO
+device_registrations,id,uuid,NO
+device_registrations,user_id,uuid,NO
+device_registrations,device_identifier,text,NO
+device_registrations,device_name,text,YES
+device_registrations,device_type,text,YES
+device_registrations,session_id,uuid,YES
+device_registrations,last_ip,text,YES
+device_registrations,last_seen_at,timestamp with time zone,NO
+device_registrations,registered_at,timestamp with time zone,NO
+device_registrations,is_active,boolean,NO
+device_registrations,revoked_at,timestamp with time zone,YES
+exam_results,id,uuid,NO
+exam_results,user_id,uuid,NO
+exam_results,session_id,uuid,YES
+exam_results,category_id,uuid,NO
+exam_results,source,text,NO
+exam_results,score,numeric,YES
+exam_results,maximum_score,numeric,YES
+exam_results,percentage,numeric,YES
+exam_results,level_estimate,text,YES
+exam_results,feedback,text,YES
+exam_results,result_details,jsonb,NO
+exam_results,is_official,boolean,NO
+exam_results,created_at,timestamp with time zone,NO
+exam_sessions,id,uuid,NO
+exam_sessions,user_id,uuid,NO
+exam_sessions,exercise_id,uuid,NO
+exam_sessions,series_id,uuid,YES
+exam_sessions,status,text,NO
+exam_sessions,started_at,timestamp with time zone,NO
+exam_sessions,expires_at,timestamp with time zone,YES
+exam_sessions,completed_at,timestamp with time zone,YES
+exam_sessions,time_spent_seconds,integer,YES
+exam_sessions,created_at,timestamp with time zone,NO
+exercise_categories,id,uuid,NO
+exercise_categories,code,text,NO
+exercise_categories,name,text,NO
+exercise_categories,slug,text,NO
+exercise_categories,description,text,YES
+exercise_categories,display_order,integer,NO
+exercise_categories,is_active,boolean,NO
+exercise_media,id,uuid,NO
+exercise_media,exercise_id,uuid,NO
+exercise_media,section_id,uuid,YES
+exercise_media,question_id,uuid,YES
+exercise_media,file_name,text,NO
+exercise_media,storage_path,text,NO
+exercise_media,mime_type,text,NO
+exercise_media,file_size,bigint,YES
+exercise_media,media_type,text,NO
+exercise_media,alt_text,text,YES
+exercise_media,display_order,integer,NO
+exercise_media,created_at,timestamp with time zone,NO
+exercise_questions,id,uuid,NO
+exercise_questions,exercise_id,uuid,NO
+exercise_questions,section_id,uuid,YES
+exercise_questions,question_text,text,NO
+exercise_questions,question_type,text,NO
+exercise_questions,instructions,text,YES
+exercise_questions,points,numeric,NO
+exercise_questions,display_order,integer,NO
+exercise_questions,created_at,timestamp with time zone,NO
+exercise_questions,updated_at,timestamp with time zone,NO
+exercise_sections,id,uuid,NO
