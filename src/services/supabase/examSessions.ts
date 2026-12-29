@@ -3,15 +3,13 @@ import { translateSupabaseError } from './errors';
 import type { ServiceResult, TcfModuleCode } from '../../types';
 
 /**
- * Examination session RPC wrappers targeting the existing Supabase PostgreSQL
- * functions on project `ooaaprqrglvloucnnwrp`:
- * - start_exam_session
- * - save_answer
- * - submit_exam_session
- * - abandon_exam_session
+ * Examination session RPC wrappers aligned 1:1 with the confirmed PostgreSQL
+ * signatures on project `ooaaprqrglvloucnnwrp`:
+ * - start_exam_session(p_exercise uuid) -> uuid
+ * - save_answer(p_session uuid, p_question uuid, p_option uuid, p_text text, p_data jsonb) -> void
+ * - submit_exam_session(p_session uuid) -> void
+ * - abandon_exam_session(p_session uuid) -> void
  *
- * IMPORTANT: Confirm exact parameter names against the live PostgREST schema
- * once VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY are supplied.
  * Never simulates successful database writes.
  */
 
@@ -30,10 +28,15 @@ export async function startExamSessionRpc(payload: {
     return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
+  if (!payload.exerciseId) {
+    return {
+      data: null,
+      error: 'Sélectionnez d’abord un exercice publié pour démarrer une session d’examen.',
+    };
+  }
+
   const { data, error } = await client.rpc('start_exam_session', {
-    p_module_code: payload.moduleCode,
-    p_series_id: payload.seriesId ?? null,
-    p_exercise_id: payload.exerciseId ?? null,
+    p_exercise: payload.exerciseId,
   });
 
   if (error) {
@@ -73,13 +76,20 @@ export async function saveAnswerRpc(payload: {
     return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
+  const extraData: Record<string, unknown> = {};
+  if (payload.taskNumber !== undefined && payload.taskNumber !== null) {
+    extraData.task_number = payload.taskNumber;
+  }
+  if (payload.audioStoragePath) {
+    extraData.audio_storage_path = payload.audioStoragePath;
+  }
+
   const { data, error } = await client.rpc('save_answer', {
-    p_session_id: payload.sessionId,
-    p_question_id: payload.questionId,
-    p_task_number: payload.taskNumber ?? null,
-    p_selected_option_id: payload.selectedOptionId ?? null,
-    p_response_text: payload.responseText ?? null,
-    p_audio_storage_path: payload.audioStoragePath ?? null,
+    p_session: payload.sessionId,
+    p_question: payload.questionId ?? null,
+    p_option: payload.selectedOptionId ?? null,
+    p_text: payload.responseText ?? null,
+    p_data: Object.keys(extraData).length > 0 ? extraData : null,
   });
 
   if (error) {
@@ -98,7 +108,7 @@ export async function submitExamSessionRpc(
   }
 
   const { data, error } = await client.rpc('submit_exam_session', {
-    p_session_id: sessionId,
+    p_session: sessionId,
   });
 
   if (error) {

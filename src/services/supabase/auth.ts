@@ -194,9 +194,16 @@ export async function updateUserPassword(newPassword: string): Promise<ServiceRe
   return { data: true, error: null };
 }
 
+function inferDeviceType(userAgent: string): 'mobile' | 'tablet' | 'desktop' {
+  if (/iPad|Tablet/i.test(userAgent)) return 'tablet';
+  if (/Mobi|Android|iPhone|iPod/i.test(userAgent)) return 'mobile';
+  return 'desktop';
+}
+
 /**
- * Invokes the existing Supabase PostgreSQL server function `register_device`.
- * Confirm exact parameter names once connected to project `ooaaprqrglvloucnnwrp`.
+ * Invokes the existing Supabase PostgreSQL server function `register_device`
+ * with its confirmed signature:
+ *   register_device(p_device_identifier text, p_device_name text, p_device_type text) -> uuid
  * Handles acceptance, explicit rejection (2-device limit), and network/server errors.
  */
 export async function registerCurrentDevice(): Promise<ServiceResult<DeviceRegistrationOutcome>> {
@@ -208,9 +215,9 @@ export async function registerCurrentDevice(): Promise<ServiceResult<DeviceRegis
   try {
     const descriptor = await buildDeviceDescriptor();
     const { data, error } = await client.rpc('register_device', {
-      p_device_fingerprint: descriptor.fingerprint,
-      p_device_label: descriptor.label,
-      p_user_agent: descriptor.userAgent,
+      p_device_identifier: descriptor.fingerprint,
+      p_device_name: descriptor.label,
+      p_device_type: inferDeviceType(descriptor.userAgent),
     });
 
     if (error) {
@@ -280,6 +287,23 @@ export async function registerCurrentDevice(): Promise<ServiceResult<DeviceRegis
       error: message,
     };
   }
+}
+
+/**
+ * Invokes `revoke_device(p_device uuid) -> void` on Supabase.
+ */
+export async function revokeDeviceRpc(deviceId: string): Promise<ServiceResult<boolean>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { error } = await client.rpc('revoke_device', {
+    p_device: deviceId,
+  });
+  if (error) {
+    return { data: null, error: translateSupabaseError(error.message) };
+  }
+  return { data: true, error: null };
 }
 
 export async function fetchUserProfile(userId: string): Promise<ServiceResult<UserProfile>> {
