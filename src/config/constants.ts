@@ -7,6 +7,25 @@ export const SUPABASE_PROJECT_META = {
   maxActiveDevices: 2,
 } as const;
 
+/**
+ * Immutable Founder identifiers used strictly as a protection guard
+ * (preventing demotion/suspension/deletion). Privileges ALWAYS come from
+ * `public.user_roles` containing `'super_admin'`.
+ */
+export const FOUNDER_PROTECTED_META = {
+  userId: 'ccedb058-1145-4b80-8354-a3953fe9fcd4',
+  email: 'yombivictor@gmail.com',
+} as const;
+
+export function isFounderAccount(
+  userId?: string | null,
+  email?: string | null
+): boolean {
+  if (userId && userId === FOUNDER_PROTECTED_META.userId) return true;
+  if (email && email.trim().toLowerCase() === FOUNDER_PROTECTED_META.email) return true;
+  return false;
+}
+
 export const APP_IMAGES = {
   heroStudy: '/src/assets/images/hero_tcf_study_1798501871963.jpg',
   oralStudio: '/src/assets/images/oral_exam_studio_1798501872759.jpg',

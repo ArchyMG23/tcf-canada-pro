@@ -19,6 +19,10 @@ import {
   Menu,
   X,
   ArrowLeft,
+  Crown,
+  ShieldCheck,
+  Settings,
+  ScrollText,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { LanguageSwitcher, useLanguage } from '../../context/LanguageContext';
@@ -57,6 +61,13 @@ const ADMIN_NAV: NavEntry[] = [
   { to: '/admin/sessions', labelFr: 'Sessions et résultats', labelEn: 'Sessions & Results', icon: ClipboardList },
 ];
 
+const SUPER_ADMIN_NAV: NavEntry[] = [
+  { to: '/super-admin', labelFr: 'Tableau Fondateur', labelEn: 'Founder Dashboard', icon: Crown, end: true },
+  { to: '/super-admin/administrators', labelFr: 'Administrateurs', labelEn: 'Administrators', icon: ShieldCheck },
+  { to: '/super-admin/settings', labelFr: 'Site et paramètres', labelEn: 'Site & Settings', icon: Settings },
+  { to: '/super-admin/logs', labelFr: 'Sécurité et journaux', labelEn: 'Security & Logs', icon: ScrollText },
+];
+
 interface AppShellProps {
   variant: 'candidate' | 'admin';
   sectionTitle: string;
@@ -66,7 +77,7 @@ interface AppShellProps {
 }
 
 export function AppShell({ variant, sectionTitle, breadcrumb, action, children }: AppShellProps) {
-  const { user, profile, isConfigured, signOut } = useAuth();
+  const { user, profile, isConfigured, isAdmin, isSuperAdmin, isFounder, signOut } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -119,12 +130,24 @@ export function AppShell({ variant, sectionTitle, breadcrumb, action, children }
 
       <nav className="flex-1 overflow-y-auto px-3 py-5 space-y-6">
         {variant === 'admin' ? (
-          <div>
-            <div className="px-3 mb-2 text-[11px] font-medium text-slate-400">
-              {t('Administration', 'Administration')}
+          <>
+            {isSuperAdmin ? (
+              <div>
+                <div className="px-3 mb-2 text-[11px] font-medium text-amber-300">
+                  {isFounder
+                    ? t('Fondateur · Direction', 'Founder · Executive')
+                    : t('Super administration', 'Super Administration')}
+                </div>
+                <div className="space-y-1">{SUPER_ADMIN_NAV.map(renderNavLink)}</div>
+              </div>
+            ) : null}
+            <div>
+              <div className="px-3 mb-2 text-[11px] font-medium text-slate-400">
+                {t('Administration', 'Administration')}
+              </div>
+              <div className="space-y-1">{ADMIN_NAV.map(renderNavLink)}</div>
             </div>
-            <div className="space-y-1">{ADMIN_NAV.map(renderNavLink)}</div>
-          </div>
+          </>
         ) : (
           <>
             <div>
@@ -152,16 +175,26 @@ export function AppShell({ variant, sectionTitle, breadcrumb, action, children }
               <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{t('Espace candidat', 'Candidate Space')}</span>
             </Link>
-          ) : (
+          ) : isAdmin ? (
             <Link
-              to="/admin"
+              to={isSuperAdmin ? '/super-admin' : '/admin'}
               onClick={() => setSidebarOpen(false)}
               className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-[#112240] hover:text-white transition-colors"
             >
-              <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t('Administration', 'Admin Console')}</span>
+              {isSuperAdmin ? (
+                <Crown className="w-4 h-4 shrink-0 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Shield className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {isSuperAdmin
+                  ? isFounder
+                    ? t('Espace Fondateur', 'Founder Space')
+                    : t('Super Administration', 'Super Admin')
+                  : t('Administration', 'Admin Console')}
+              </span>
             </Link>
-          )}
+          ) : null}
           <Link
             to="/"
             onClick={() => setSidebarOpen(false)}
@@ -185,11 +218,13 @@ export function AppShell({ variant, sectionTitle, breadcrumb, action, children }
                 {profile?.fullName || user.email}
               </div>
               <div className="truncate text-xs text-slate-400">
-                {profile?.role === 'super_admin'
-                  ? t('Super administrateur', 'Super Administrator')
-                  : profile?.role === 'admin'
-                    ? t('Administrateur', 'Administrator')
-                    : t('Candidat', 'Candidate')}
+                {isFounder
+                  ? t('Fondateur · Super admin', 'Founder · Super Admin')
+                  : profile?.role === 'super_admin'
+                    ? t('Super administrateur', 'Super Administrator')
+                    : profile?.role === 'admin'
+                      ? t('Administrateur', 'Administrator')
+                      : t('Candidat', 'Candidate')}
               </div>
             </div>
             <button

@@ -28,6 +28,10 @@ import { AdminContentManagerPage } from './pages/admin/AdminContentManagerPage';
 import { AdminMediaLibraryPage } from './pages/admin/AdminMediaLibraryPage';
 import { AdminCorrectionsPage } from './pages/admin/AdminCorrectionsPage';
 import { AdminSessionsResultsPage } from './pages/admin/AdminSessionsResultsPage';
+import { SuperAdminDashboardPage } from './pages/superadmin/SuperAdminDashboardPage';
+import { SuperAdminTeamPage } from './pages/superadmin/SuperAdminTeamPage';
+import { SuperAdminSettingsPage } from './pages/superadmin/SuperAdminSettingsPage';
+import { SuperAdminLogsPage } from './pages/superadmin/SuperAdminLogsPage';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isConfigured, loading, user, profile, deviceStatus } = useAuth();
@@ -75,6 +79,33 @@ function AdminRoute({ children }: { children: ReactNode }) {
   }
   if (!isAdmin || profile?.accountStatus === 'restricted') {
     return <Navigate to="/app" replace />;
+  }
+
+  return <>{children}</>;
+}
+
+function SuperAdminRoute({ children }: { children: ReactNode }) {
+  const { isConfigured, loading, user, profile, isAdmin, isSuperAdmin, deviceStatus } = useAuth();
+  const { t } = useLanguage();
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F6FA] text-sm text-[#475569]">
+        {t('Vérification des droits super administrateur…', 'Verifying super administrator role...')}
+      </div>
+    );
+  }
+
+  if (
+    !isConfigured ||
+    !user ||
+    deviceStatus !== 'verified' ||
+    profile?.accountStatus === 'suspended'
+  ) {
+    return <Navigate to="/login" replace />;
+  }
+  if (!isSuperAdmin || profile?.accountStatus === 'restricted') {
+    return <Navigate to={isAdmin ? '/admin' : '/app'} replace />;
   }
 
   return <>{children}</>;
@@ -226,6 +257,40 @@ export default function App() {
               <AdminRoute>
                 <AdminSessionsResultsPage />
               </AdminRoute>
+            }
+          />
+
+          {/* Founder / Super Administration Interface */}
+          <Route
+            path="/super-admin"
+            element={
+              <SuperAdminRoute>
+                <SuperAdminDashboardPage />
+              </SuperAdminRoute>
+            }
+          />
+          <Route
+            path="/super-admin/administrators"
+            element={
+              <SuperAdminRoute>
+                <SuperAdminTeamPage />
+              </SuperAdminRoute>
+            }
+          />
+          <Route
+            path="/super-admin/settings"
+            element={
+              <SuperAdminRoute>
+                <SuperAdminSettingsPage />
+              </SuperAdminRoute>
+            }
+          />
+          <Route
+            path="/super-admin/logs"
+            element={
+              <SuperAdminRoute>
+                <SuperAdminLogsPage />
+              </SuperAdminRoute>
             }
           />
 

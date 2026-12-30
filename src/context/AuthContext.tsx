@@ -13,6 +13,7 @@ import {
   signInWithEmail,
   signOutCurrentUser,
 } from '../services/supabase/auth';
+import { isFounderAccount } from '../config/constants';
 import type { UserProfile, UserRole } from '../types';
 
 export type DeviceStatus = 'idle' | 'verified' | 'rejected' | 'error';
@@ -28,10 +29,16 @@ interface AuthContextValue {
   deviceError: string | null;
   isAdmin: boolean;
   isSuperAdmin: boolean;
+  isFounder: boolean;
   signIn: (
     email: string,
     password: string
-  ) => Promise<{ ok: boolean; error: string | null; deviceStatus: DeviceStatus }>;
+  ) => Promise<{
+    ok: boolean;
+    error: string | null;
+    deviceStatus: DeviceStatus;
+    roles: UserRole[];
+  }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -199,6 +206,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const isSuperAdmin = roles.includes('super_admin');
   const isAdmin = isSuperAdmin || roles.includes('admin');
+  const isFounder = isSuperAdmin && isFounderAccount(user?.id, user?.email || profile?.email);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -212,12 +220,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       deviceError,
       isAdmin,
       isSuperAdmin,
+      isFounder,
       async signIn(email: string, password: string) {
         if (!configured) {
           return {
             ok: false,
             error: PENDING_SUPABASE_MESSAGE,
             deviceStatus: 'idle',
+            roles: [],
           };
         }
         const res = await signInWithEmail(email, password);
@@ -233,6 +243,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ok: false,
             error: res.error || 'Échec de l’authentification.',
             deviceStatus: nextState,
+            roles: [],
           };
         }
 
@@ -251,17 +262,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const msg =
             'Votre compte est actuellement suspendu. Veuillez contacter l’administration.';
           setDeviceError(msg);
-          return { ok: false, error: msg, deviceStatus: 'rejected' };
+          return { ok: false, error: msg, deviceStatus: 'rejected', roles: [] };
         }
 
+        const resolvedRoles = rolesRes.error ? [] : (rolesRes.data ?? []);
         setSession(res.data.session);
         setUser(res.data.user);
         setDeviceStatus('verified');
         setDeviceError(null);
         setProfile(profileRes.data ?? null);
-        setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
+        setRoles(resolvedRoles);
 
-        return { ok: true, error: null, deviceStatus: 'verified' };
+        return { ok: true, error: null, deviceStatus: 'verified', roles: resolvedRoles };
       },
       async signOut() {
         if (!configured) return;
@@ -295,7 +307,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
       },
     }),
-    [configured, loading, user, session, profile, roles, deviceStatus, deviceError, isAdmin, isSuperAdmin]
+    [configured, loading, user, session, profile, roles, deviceStatus, deviceError, isAdmin, isSuperAdmin, isFounder]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

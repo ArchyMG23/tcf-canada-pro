@@ -79,7 +79,13 @@ export function LoginPage() {
       return;
     }
 
-    navigate('/app');
+    if (outcome.roles.includes('super_admin')) {
+      navigate('/super-admin');
+    } else if (outcome.roles.includes('admin')) {
+      navigate('/admin');
+    } else {
+      navigate('/app');
+    }
   }
 
   async function handleResendConfirmation() {

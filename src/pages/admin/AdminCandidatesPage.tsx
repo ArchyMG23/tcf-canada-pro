@@ -1,27 +1,47 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Users, Search, ShieldAlert, CheckCircle2, AlertCircle, X } from 'lucide-react';
+import {
+  Users,
+  Search,
+  ShieldAlert,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  Laptop,
+  Crown,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { EmptyState } from '../../components/shared/EmptyState';
 import { ErrorState } from '../../components/shared/ErrorState';
 import { StatusText } from '../../components/shared/StatusText';
+import { isFounderAccount } from '../../config/constants';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import {
+  revokeDeviceSuperAdminApi,
+  updateAccountStatusSuperAdminApi,
+} from '../../services/api/serverApi';
 import {
   listAllProfiles,
   listCandidateSubscriptions,
   listExamResults,
   listExamSessions,
+  listRegisteredDevices,
   updateProfileAccountStatus,
 } from '../../services/supabase/database';
 import type {
   CandidateSubscription,
   ExamResult,
   ExamSession,
+  RegisteredDevice,
   UserProfile,
 } from '../../types';
 
+const PAGE_SIZE = 15;
+
 export function AdminCandidatesPage() {
-  const { isConfigured, isAdmin, isSuperAdmin, user: currentUser } = useAuth();
+  const { isConfigured, isAdmin, isSuperAdmin, session, user: currentUser } = useAuth();
   const { lang, t } = useLanguage();
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(false);
@@ -29,6 +49,7 @@ export function AdminCandidatesPage() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | 'candidate' | 'admin' | 'super_admin'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'restricted' | 'suspended'>('ALL');
+  const [page, setPage] = useState(1);
 
   const [selected, setSelected] = useState<UserProfile | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -36,6 +57,11 @@ export function AdminCandidatesPage() {
   const [selectedSubs, setSelectedSubs] = useState<CandidateSubscription[]>([]);
   const [selectedSessions, setSelectedSessions] = useState<ExamSession[]>([]);
   const [selectedResults, setSelectedResults] = useState<ExamResult[]>([]);
+  const [selectedDevices, setSelectedDevices] = useState<RegisteredDevice[]>([]);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
+  const [confirmRevokeDeviceId, setConfirmRevokeDeviceId] = useState<string | null>(null);
+  const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+  const [deviceNotice, setDeviceNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const [nextStatus, setNextStatus] = useState<'active' | 'restricted' | 'suspended'>('active');
   const [reason, setReason] = useState('');
@@ -43,6 +69,7 @@ export function AdminCandidatesPage() {
   const [statusNotice, setStatusNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const locale = lang === 'fr' ? 'fr-FR' : 'en-CA';
+  const accessToken = session?.access_token ?? null;
 
   const loadProfiles = useCallback(async () => {
     if (!isConfigured || !isAdmin) return;
@@ -62,10 +89,17 @@ export function AdminCandidatesPage() {
     loadProfiles();
   }, [loadProfiles]);
 
+  useEffect(() => {
+    setPage(1);
+  }, [search, roleFilter, statusFilter]);
+
   async function openCandidateDetail(profile: UserProfile) {
     setSelected(profile);
     setStatusNotice(null);
+    setDeviceNotice(null);
+    setConfirmRevokeDeviceId(null);
     setDetailError(null);
+    setDevicesError(null);
     setNextStatus(
       profile.accountStatus === 'restricted' || profile.accountStatus === 'suspended'
         ? profile.accountStatus
@@ -74,14 +108,21 @@ export function AdminCandidatesPage() {
     setReason(profile.restrictionReason || '');
     setDetailLoading(true);
 
-    const [subsRes, sessRes, resRes] = await Promise.all([
+    const [subsRes, sessRes, resRes, devRes] = await Promise.all([
       listCandidateSubscriptions(profile.id),
       listExamSessions(profile.id),
       listExamResults(profile.id),
+      listRegisteredDevices(profile.id),
     ]);
     setSelectedSubs(subsRes.data ?? []);
     setSelectedSessions(sessRes.data ?? []);
     setSelectedResults(resRes.data ?? []);
+    if (devRes.error) {
+      setSelectedDevices([]);
+      setDevicesError(devRes.error);
+    } else {
+      setSelectedDevices(devRes.data ?? []);
+    }
     const err = subsRes.error || sessRes.error || resRes.error;
     if (err) setDetailError(err);
     setDetailLoading(false);
@@ -89,6 +130,7 @@ export function AdminCandidatesPage() {
 
   function canModifyAccountStatus(target: UserProfile): boolean {
     if (!isAdmin) return false;
+    if (isFounderAccount(target.id, target.email)) return false;
     if (currentUser && target.id === currentUser.id) return false;
     if (target.role === 'super_admin') return false;
     if (target.role === 'admin' && !isSuperAdmin) return false;
@@ -99,7 +141,13 @@ export function AdminCandidatesPage() {
     if (!selected || !canModifyAccountStatus(selected)) return;
     setSavingStatus(true);
     setStatusNotice(null);
-    const res = await updateProfileAccountStatus(selected.id, nextStatus, reason);
+    const res = isSuperAdmin
+      ? await updateAccountStatusSuperAdminApi(accessToken, {
+          targetUserId: selected.id,
+          accountStatus: nextStatus,
+          reason: reason.trim() || undefined,
+        })
+      : await updateProfileAccountStatus(selected.id, nextStatus, reason);
     setSavingStatus(false);
     if (res.error) {
       setStatusNotice({ tone: 'err', text: res.error });
@@ -107,7 +155,9 @@ export function AdminCandidatesPage() {
     }
     setStatusNotice({
       tone: 'ok',
-      text: t('Statut du compte mis à jour dans Supabase.', 'Account status updated in Supabase.'),
+      text: isSuperAdmin
+        ? t('Statut mis à jour et journalisé.', 'Status updated and audited.')
+        : t('Statut du compte mis à jour dans Supabase.', 'Account status updated in Supabase.'),
     });
     setSelected({
       ...selected,
@@ -117,6 +167,25 @@ export function AdminCandidatesPage() {
     await loadProfiles();
   }
 
+  async function handleRevokeDevice(deviceId: string) {
+    if (!isSuperAdmin || !selected) return;
+    setRevokingDeviceId(deviceId);
+    setDeviceNotice(null);
+    const res = await revokeDeviceSuperAdminApi(accessToken, deviceId);
+    setRevokingDeviceId(null);
+    setConfirmRevokeDeviceId(null);
+    if (res.error) {
+      setDeviceNotice({ tone: 'err', text: res.error });
+      return;
+    }
+    setDeviceNotice({
+      tone: 'ok',
+      text: t('Appareil révoqué et action journalisée.', 'Device revoked and audited.'),
+    });
+    const refreshed = await listRegisteredDevices(selected.id);
+    if (refreshed.data) setSelectedDevices(refreshed.data);
+  }
+
   const filtered = profiles.filter((p) => {
     if (roleFilter !== 'ALL' && p.role !== roleFilter) return false;
     if (statusFilter !== 'ALL' && (p.accountStatus || 'active') !== statusFilter) return false;
@@ -124,6 +193,8 @@ export function AdminCandidatesPage() {
     const q = search.toLowerCase();
     return p.email.toLowerCase().includes(q) || (p.fullName || '').toLowerCase().includes(q);
   });
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   function formatRole(role: UserProfile['role']): string {
     if (role === 'super_admin') return t('Super administrateur', 'Super admin');
@@ -213,47 +284,88 @@ export function AdminCandidatesPage() {
                 )}
               />
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-[#E2E7F0] bg-white">
-                <table className="w-full text-left text-sm">
-                  <thead className="border-b border-[#E2E7F0] bg-[#F8FAFD] text-xs font-medium text-[#475569]">
-                    <tr>
-                      <th className="px-5 py-3">{t('Nom', 'Name')}</th>
-                      <th className="px-5 py-3">{t('Courriel', 'Email')}</th>
-                      <th className="px-5 py-3">{t('Rôle', 'Role')}</th>
-                      <th className="px-5 py-3">{t('Statut', 'Status')}</th>
-                      <th className="px-5 py-3">{t('Inscription', 'Registered')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EEF2F7]">
-                    {filtered.map((user) => {
-                      const st = formatAccountStatus(user.accountStatus);
-                      const active = selected?.id === user.id;
-                      return (
-                        <tr
-                          key={user.id}
-                          onClick={() => openCandidateDetail(user)}
-                          className={`cursor-pointer transition-colors ${
-                            active ? 'bg-[#EFF6FF]' : 'hover:bg-[#F8FAFD]'
-                          }`}
-                        >
-                          <td className="px-5 py-3 font-medium text-[#0B162C]">
-                            {user.fullName || '—'}
-                          </td>
-                          <td className="px-5 py-3 text-[#334155]">{user.email}</td>
-                          <td className="px-5 py-3 text-xs text-[#475569]">
-                            {formatRole(user.role)}
-                          </td>
-                          <td className="px-5 py-3">
-                            <StatusText tone={st.tone} label={st.label} />
-                          </td>
-                          <td className="px-5 py-3 font-mono text-xs text-[#64748B]">
-                            {user.createdAt ? new Date(user.createdAt).toLocaleDateString(locale) : '—'}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+              <div className="space-y-3">
+                <div className="overflow-x-auto rounded-xl border border-[#E2E7F0] bg-white">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-[#E2E7F0] bg-[#F8FAFD] text-xs font-medium text-[#475569]">
+                      <tr>
+                        <th className="px-5 py-3">{t('Nom', 'Name')}</th>
+                        <th className="px-5 py-3">{t('Courriel', 'Email')}</th>
+                        <th className="px-5 py-3">{t('Rôle', 'Role')}</th>
+                        <th className="px-5 py-3">{t('Statut', 'Status')}</th>
+                        <th className="px-5 py-3">{t('Inscription', 'Registered')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EEF2F7]">
+                      {paged.map((user) => {
+                        const st = formatAccountStatus(user.accountStatus);
+                        const active = selected?.id === user.id;
+                        const rowIsFounder = isFounderAccount(user.id, user.email);
+                        return (
+                          <tr
+                            key={user.id}
+                            onClick={() => openCandidateDetail(user)}
+                            className={`cursor-pointer transition-colors ${
+                              active ? 'bg-[#EFF6FF]' : 'hover:bg-[#F8FAFD]'
+                            }`}
+                          >
+                            <td className="px-5 py-3 font-medium text-[#0B162C]">
+                              <div className="flex items-center gap-1.5">
+                                {rowIsFounder ? (
+                                  <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                                ) : null}
+                                <span>{user.fullName || '—'}</span>
+                              </div>
+                            </td>
+                            <td className="px-5 py-3 text-[#334155]">{user.email}</td>
+                            <td className="px-5 py-3 text-xs text-[#475569]">
+                              {rowIsFounder
+                                ? t('Fondateur', 'Founder')
+                                : formatRole(user.role)}
+                            </td>
+                            <td className="px-5 py-3">
+                              <StatusText tone={st.tone} label={st.label} />
+                            </td>
+                            <td className="px-5 py-3 font-mono text-xs text-[#64748B]">
+                              {user.createdAt ? new Date(user.createdAt).toLocaleDateString(locale) : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {totalPages > 1 ? (
+                  <div className="flex items-center justify-between text-xs text-[#475569]">
+                    <span>
+                      {t(
+                        `Page ${page} / ${totalPages} · ${filtered.length} compte(s)`,
+                        `Page ${page} / ${totalPages} · ${filtered.length} account(s)`
+                      )}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={page <= 1}
+                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD3E1] bg-white px-2.5 py-1 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{t('Précédent', 'Prev')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={page >= totalPages}
+                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#CBD3E1] bg-white px-2.5 py-1 disabled:opacity-40 cursor-pointer"
+                      >
+                        <span>{t('Suivant', 'Next')}</span>
+                        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -319,6 +431,90 @@ export function AdminCandidatesPage() {
                       </div>
                     </div>
                   </div>
+                  {/* Registered Devices */}
+                  <div className="space-y-2.5 border-t border-[#EEF2F7] pt-4">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[#0B162C]">
+                      <Laptop className="w-4 h-4 text-[#1D56EB]" aria-hidden="true" />
+                      <span>
+                        {t(
+                          `Appareils enregistrés (${selectedDevices.length})`,
+                          `Registered devices (${selectedDevices.length})`
+                        )}
+                      </span>
+                    </div>
+                    {deviceNotice ? (
+                      <div
+                        role={deviceNotice.tone === 'err' ? 'alert' : 'status'}
+                        className={`rounded-lg border px-3 py-2 text-xs ${
+                          deviceNotice.tone === 'ok'
+                            ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                            : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                        }`}
+                      >
+                        {deviceNotice.text}
+                      </div>
+                    ) : null}
+                    {devicesError ? (
+                      <p className="text-xs text-[#92400E]">{devicesError}</p>
+                    ) : selectedDevices.length === 0 ? (
+                      <p className="text-xs text-[#64748B]">
+                        {t('Aucun appareil enregistré pour ce compte.', 'No devices registered for this account.')}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2">
+                        {selectedDevices.map((dev) => (
+                          <li
+                            key={dev.id}
+                            className="rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3 py-2 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-[#0B162C] truncate">
+                                {dev.deviceLabel}
+                              </span>
+                              <StatusText
+                                tone={dev.isActive ? 'success' : 'neutral'}
+                                label={dev.isActive ? t('Actif', 'Active') : t('Révoqué', 'Revoked')}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                              <span className="font-mono">
+                                {dev.lastSeenAt ? new Date(dev.lastSeenAt).toLocaleString(locale) : '—'}
+                              </span>
+                              {isSuperAdmin && dev.isActive ? (
+                                confirmRevokeDeviceId === dev.id ? (
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={revokingDeviceId === dev.id}
+                                      onClick={() => handleRevokeDevice(dev.id)}
+                                      className="rounded bg-[#991B1B] px-2 py-0.5 text-[10px] font-medium text-white cursor-pointer"
+                                    >
+                                      {t('Confirmer', 'Confirm')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRevokeDeviceId(null)}
+                                      className="rounded border border-[#CBD3E1] bg-white px-2 py-0.5 text-[10px] text-[#475569] cursor-pointer"
+                                    >
+                                      {t('Annuler', 'Cancel')}
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRevokeDeviceId(dev.id)}
+                                    className="rounded border border-[#FECACA] bg-white px-2 py-0.5 text-[10px] font-medium text-[#991B1B] hover:bg-[#FEF2F2] cursor-pointer"
+                                  >
+                                    {t('Révoquer', 'Revoke')}
+                                  </button>
+                                )
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 </>
               )}
 
@@ -332,8 +528,8 @@ export function AdminCandidatesPage() {
                 {!canModifyAccountStatus(selected) ? (
                   <p className="text-xs text-[#64748B]">
                     {t(
-                      'Vous ne pouvez pas modifier le statut de ce compte (protection des comptes administrateur et super_admin). L’attribution du rôle super_admin est strictement bloquée dans l’interface.',
-                      'You cannot modify this account status (admin and super_admin accounts are protected). Granting super_admin is strictly disabled in the UI.'
+                      'Vous ne pouvez pas modifier le statut de ce compte (protection du compte Fondateur, administrateurs et super_admin). L’attribution du rôle super_admin est strictement bloquée ici.',
+                      'You cannot modify this account status (Founder, admin, and super_admin accounts are protected).'
                     )}
                   </p>
                 ) : (

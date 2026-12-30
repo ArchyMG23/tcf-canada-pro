@@ -182,6 +182,7 @@ export interface AdminActivityLog {
   action: string;
   entityType: string;
   entityId: string | null;
+  details?: Record<string, unknown> | null;
   createdAt: string;
 }
 

@@ -700,7 +700,7 @@ export async function listAdminActivityLogs(
   }
   const { data, error } = await client
     .from('admin_activity_logs')
-    .select('id, admin_id, action, entity_type, entity_id, created_at')
+    .select('id, admin_id, action, entity_type, entity_id, details, created_at')
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) return { data: null, error: translateSupabaseError(error.message) };
@@ -712,6 +712,10 @@ export async function listAdminActivityLogs(
       action: String(row.action || ''),
       entityType: String(row.entity_type || ''),
       entityId: row.entity_id ? String(row.entity_id) : null,
+      details:
+        row.details && typeof row.details === 'object'
+          ? (row.details as Record<string, unknown>)
+          : null,
       createdAt: String(row.created_at || ''),
     })),
     error: null,
