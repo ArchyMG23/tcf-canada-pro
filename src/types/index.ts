@@ -31,6 +31,8 @@ export interface UserProfile {
   fullName: string | null;
   phone: string | null;
   targetNclc: number | null;
+  accountStatus?: string | null;
+  restrictionReason?: string | null;
   role: UserRole;
   createdAt: string;
 }
@@ -50,6 +52,7 @@ export interface CandidateSubscription {
   id: string;
   userId: string;
   planCode: SubscriptionPlanCode;
+  planName?: string;
   status: 'pending_payment' | 'active' | 'expired' | 'cancelled';
   startedAt: string | null;
   expiresAt: string | null;
@@ -72,6 +75,7 @@ export interface ExerciseSeries {
   title: string;
   description: string | null;
   status: ContentStatus;
+  displayOrder?: number;
   exerciseCount: number;
   updatedAt: string;
 }
@@ -87,6 +91,8 @@ export interface ExerciseQuestion {
   exerciseId: string;
   sortOrder: number;
   prompt: string;
+  questionType?: string;
+  instructions?: string | null;
   options: QuestionOption[];
   audioUrl: string | null;
   imageUrl: string | null;
@@ -111,6 +117,7 @@ export interface Exercise {
   modelResponse?: string | null;
   resources?: ExerciseResource[];
   status: ContentStatus;
+  displayOrder?: number;
   durationSeconds: number | null;
   preparationSeconds: number | null;
   minWords: number | null;
@@ -123,6 +130,24 @@ export interface Exercise {
   updatedAt: string;
 }
 
+export interface CorrectionMediaItem {
+  id: string;
+  fileName: string;
+  storagePath: string;
+  mediaType: string;
+}
+
+export interface CorrectionItemRecord {
+  id: string;
+  correctionId: string;
+  exerciseId: string;
+  questionId: string;
+  correctAnswer: string | null;
+  explanation: string | null;
+  points: number | null;
+  displayOrder: number;
+}
+
 export interface Correction {
   id: string;
   exerciseId: string;
@@ -130,8 +155,34 @@ export interface Correction {
   body: string;
   modelResponse: string | null;
   answerKey: Record<string, string> | null;
+  status?: ContentStatus;
+  correctionType?: string;
   mediaPath?: string | null;
+  mediaFiles?: CorrectionMediaItem[];
   updatedAt: string;
+}
+
+export interface PaymentTransaction {
+  id: string;
+  userId: string | null;
+  subscriptionId: string | null;
+  provider: string | null;
+  providerTransactionId: string | null;
+  amount: number;
+  currency: string;
+  status: string;
+  paymentMethod: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminActivityLog {
+  id: string;
+  adminId: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  createdAt: string;
 }
 
 export interface MediaAsset {
@@ -151,7 +202,7 @@ export interface ExamSession {
   moduleCode: TcfModuleCode;
   exerciseId: string | null;
   exerciseTitle: string;
-  status: 'in_progress' | 'submitted' | 'evaluated';
+  status: 'in_progress' | 'submitted' | 'evaluated' | 'abandoned';
   startedAt: string;
   completedAt: string | null;
 }

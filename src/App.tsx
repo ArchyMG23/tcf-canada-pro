@@ -30,7 +30,7 @@ import { AdminCorrectionsPage } from './pages/admin/AdminCorrectionsPage';
 import { AdminSessionsResultsPage } from './pages/admin/AdminSessionsResultsPage';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { isConfigured, loading, user, deviceStatus } = useAuth();
+  const { isConfigured, loading, user, profile, deviceStatus } = useAuth();
   const { t } = useLanguage();
 
   if (loading) {
@@ -41,7 +41,12 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
     );
   }
 
-  if (!isConfigured || !user || deviceStatus !== 'verified') {
+  if (
+    !isConfigured ||
+    !user ||
+    deviceStatus !== 'verified' ||
+    profile?.accountStatus === 'suspended'
+  ) {
     return <Navigate to="/login" replace />;
   }
 
@@ -49,7 +54,7 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 }
 
 function AdminRoute({ children }: { children: ReactNode }) {
-  const { isConfigured, loading, user, isAdmin, deviceStatus } = useAuth();
+  const { isConfigured, loading, user, profile, isAdmin, deviceStatus } = useAuth();
   const { t } = useLanguage();
 
   if (loading) {
@@ -60,10 +65,17 @@ function AdminRoute({ children }: { children: ReactNode }) {
     );
   }
 
-  if (!isConfigured || !user || deviceStatus !== 'verified') {
+  if (
+    !isConfigured ||
+    !user ||
+    deviceStatus !== 'verified' ||
+    profile?.accountStatus === 'suspended'
+  ) {
     return <Navigate to="/login" replace />;
   }
-  if (!isAdmin) return <Navigate to="/app" replace />;
+  if (!isAdmin || profile?.accountStatus === 'restricted') {
+    return <Navigate to="/app" replace />;
+  }
 
   return <>{children}</>;
 }

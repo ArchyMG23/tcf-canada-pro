@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   Award,
+  RefreshCw,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { EmptyState } from '../../components/shared/EmptyState';
@@ -17,6 +18,7 @@ import { StatusText } from '../../components/shared/StatusText';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
+  isSubscriptionCurrentlyActive,
   listCandidateSubscriptions,
   listExamResults,
   listExamSessions,
@@ -56,9 +58,10 @@ export function CandidateDashboardPage() {
     if (resRes.data) setResults(resRes.data.slice(0, 5));
     else if (resRes.error) setResults([]);
     if (subRes.data && subRes.data.length > 0) {
-      const activeSub = subRes.data.find((s) => s.status === 'active') ?? subRes.data[0];
+      const activeSub =
+        subRes.data.find((s) => isSubscriptionCurrentlyActive(s)) ?? null;
       setSubscription(activeSub);
-    } else if (subRes.error) {
+    } else if (subRes.data || subRes.error) {
       setSubscription(null);
     }
     const err = sessRes.error || resRes.error || subRes.error;
@@ -82,9 +85,10 @@ export function CandidateDashboardPage() {
       if (resRes.data) setResults(resRes.data.slice(0, 5));
       else if (resRes.error) setResults([]);
       if (subRes.data && subRes.data.length > 0) {
-        const activeSub = subRes.data.find((s) => s.status === 'active') ?? subRes.data[0];
+        const activeSub =
+          subRes.data.find((s) => isSubscriptionCurrentlyActive(s)) ?? null;
         setSubscription(activeSub);
-      } else if (subRes.error) {
+      } else if (subRes.data || subRes.error) {
         setSubscription(null);
       }
       const err = sessRes.error || resRes.error || subRes.error;
@@ -108,13 +112,24 @@ export function CandidateDashboardPage() {
       breadcrumb={t('Espace candidat', 'Candidate Space')}
       sectionTitle={t('Tableau de bord', 'Dashboard')}
       action={
-        <Link
-          to="/app/subscriptions"
-          className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-[#1D4ED8] transition-colors whitespace-nowrap"
-        >
-          <CreditCard className="w-4 h-4" aria-hidden="true" />
-          <span>{t('Gérer mon offre', 'Manage Plan')}</span>
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={loadDashboard}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-xs sm:text-sm font-medium text-[#0B162C] hover:bg-[#F4F6FA] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>{t('Actualiser', 'Refresh')}</span>
+          </button>
+          <Link
+            to="/app/subscriptions"
+            className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-[#1D4ED8] transition-colors whitespace-nowrap"
+          >
+            <CreditCard className="w-4 h-4" aria-hidden="true" />
+            <span>{t('Gérer mon offre', 'Manage Plan')}</span>
+          </Link>
+        </div>
       }
     >
       {loadError ? (
@@ -173,10 +188,16 @@ export function CandidateDashboardPage() {
 
         <div className="rounded-xl border border-[#E2E7F0] bg-white p-5">
           <div className="text-xs font-medium text-[#64748B]">
-            {t('Objectif NCLC', 'Target NCLC')}
+            {t('Statut du compte', 'Account Status')}
           </div>
-          <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-[#0B162C]">
-            {profile?.targetNclc ? `NCLC ${profile.targetNclc}` : '—'}
+          <div className="mt-2 font-display text-base font-semibold text-[#0B162C]">
+            {profile?.accountStatus === 'active'
+              ? t('Actif', 'Active')
+              : profile?.accountStatus === 'suspended'
+                ? t('Suspendu', 'Suspended')
+                : profile?.accountStatus === 'restricted'
+                  ? t('Restreint', 'Restricted')
+                  : profile?.accountStatus || '—'}
           </div>
           <Link
             to="/app/profile"

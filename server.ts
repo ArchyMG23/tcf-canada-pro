@@ -20,10 +20,10 @@ function isValidSupabaseUrl(value: string): boolean {
   if (!value) return false;
   try {
     const parsed = new URL(value);
+    if (parsed.protocol === 'https:') return true;
     return (
-      parsed.protocol === 'https:' ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1'
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
     );
   } catch {
     return false;
@@ -88,12 +88,48 @@ function extractBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
+const BLOCKED_UPLOAD_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.php',
+  '.sh',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.exe',
+  '.dll',
+  '.xml',
+]);
+
 function isSafeStoragePath(objectPath: string): boolean {
   if (!objectPath || objectPath.length > 512) return false;
-  if (objectPath.startsWith('/') || objectPath.includes('..') || objectPath.includes('\\')) {
+  if (objectPath !== objectPath.trim()) return false;
+  if (
+    objectPath.startsWith('/') ||
+    objectPath.includes('..') ||
+    objectPath.includes('\\') ||
+    objectPath.includes('%') ||
+    objectPath.includes('//')
+  ) {
     return false;
   }
-  return /^[a-zA-Z0-9._\-/]+$/.test(objectPath);
+  if (!/^[a-zA-Z0-9._\-/]+$/.test(objectPath)) return false;
+  const segments = objectPath.split('/');
+  return segments.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+function isAllowedUploadPath(objectPath: string): boolean {
+  const lower = objectPath.toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx === -1) return true;
+  const ext = lower.slice(dotIdx);
+  return !BLOCKED_UPLOAD_EXTENSIONS.has(ext);
 }
 
 async function verifyAuthenticatedUser(req: Request) {
@@ -120,6 +156,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), microphone=(self)');
     next();
   });
 
@@ -253,6 +290,7 @@ async function startServer() {
 
   // Payment integration intentionally isolated — no provider selected yet.
   app.post('/api/payments/initiate', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(501).json({
       error:
         'Le paiement des abonnements n’est pas encore implémenté. Aucun prestataire de paiement n’a été sélectionné et aucune activation ne peut être déclenchée depuis le navigateur.',
@@ -261,6 +299,7 @@ async function startServer() {
   });
 
   app.post('/api/payments/verify', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(501).json({
       error:
         'La vérification des paiements n’est pas encore implémentée. Aucun webhook de paiement n’est actif.',
@@ -268,25 +307,36 @@ async function startServer() {
     });
   });
 
-  // Server-verified signed upload URLs strictly for admin or super_admin in `user_roles`.
+  // Server-verified signed upload URLs strictly for active admin or super_admin in `user_roles`.
   app.post('/api/admin/storage/signed-url', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const auth = await verifyAuthenticatedUser(req);
     if (auth.status !== 200) {
       res.status(auth.status).json({ error: auth.error });
       return;
     }
 
-    const { data: roleRows, error: roleError } = await auth.client
-      .from('user_roles')
-      .select('role')
-      .eq('user_id', auth.user.id);
+    const [roleRes, profileRes] = await Promise.all([
+      auth.client.from('user_roles').select('role').eq('user_id', auth.user.id),
+      auth.client
+        .from('profiles')
+        .select('account_status')
+        .eq('id', auth.user.id)
+        .maybeSingle(),
+    ]);
 
-    if (roleError) {
-      res.status(500).json({ error: 'Impossible de vérifier le rôle administrateur.' });
+    if (roleRes.error || profileRes.error) {
+      res.status(500).json({ error: 'Impossible de vérifier les autorisations administrateur.' });
       return;
     }
 
-    const hasAdminRole = (roleRows ?? []).some(
+    const accountStatus = profileRes.data?.account_status;
+    if (accountStatus === 'suspended' || accountStatus === 'restricted') {
+      res.status(403).json({ error: 'Compte administrateur suspendu ou restreint.' });
+      return;
+    }
+
+    const hasAdminRole = (roleRes.data ?? []).some(
       (row) => row.role === 'admin' || row.role === 'super_admin'
     );
     if (!hasAdminRole) {
@@ -304,6 +354,10 @@ async function startServer() {
       res.status(400).json({ error: 'Chemin de fichier invalide.' });
       return;
     }
+    if (!isAllowedUploadPath(objectPath)) {
+      res.status(400).json({ error: 'Extension de fichier non autorisée.' });
+      return;
+    }
 
     const { data: signedData, error: signedError } = await auth.client.storage
       .from(bucket)
@@ -315,6 +369,17 @@ async function startServer() {
     }
 
     res.json({ signedUrl: signedData.signedUrl, path: signedData.path });
+  });
+
+  // Safe error handler for malformed JSON bodies and unexpected Express errors.
+  app.use((err: unknown, _req: Request, res: Response, _next: express.NextFunction) => {
+    const isSyntaxErr =
+      err instanceof SyntaxError && typeof (err as { status?: unknown }).status === 'number';
+    if (isSyntaxErr) {
+      res.status(400).json({ error: 'Requête JSON invalide.' });
+      return;
+    }
+    res.status(500).json({ error: 'Une erreur serveur interne est survenue.' });
   });
 
   if (!IS_PRODUCTION) {

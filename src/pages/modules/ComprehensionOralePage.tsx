@@ -16,6 +16,7 @@ import { ModuleLibraryView } from './ModuleLibraryShell';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { MODULE_REFERENCE_SPECS } from '../../config/constants';
+import { useSignedMediaUrl } from '../../hooks/useSignedMediaUrl';
 import { listExercises, listExerciseSeries } from '../../services/supabase/database';
 import {
   abandonExamSessionRpc,
@@ -47,12 +48,14 @@ export function ComprehensionOralePage() {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, string>>({});
   const [unsavedQueue, setUnsavedQueue] = useState<string[]>([]);
+  const [audioPlaybackError, setAudioPlaybackError] = useState(false);
+  const [imageLoadError, setImageLoadError] = useState(false);
 
   const loadLibrary = useCallback(async () => {
     if (!isConfigured) return;
     setLibraryLoading(true);
     setLibraryError(null);
-    const [sRes, eRes] = await Promise.all([listExerciseSeries('CO'), listExercises('CO', true)]);
+    const [sRes, eRes] = await Promise.all([listExerciseSeries('CO', true), listExercises('CO', true)]);
     if (sRes.error) setSeries([]);
     else if (sRes.data) setSeries(sRes.data);
     if (eRes.error) setExercises([]);
@@ -67,7 +70,7 @@ export function ComprehensionOralePage() {
     let mounted = true;
     setLibraryLoading(true);
     setLibraryError(null);
-    Promise.all([listExerciseSeries('CO'), listExercises('CO', true)]).then(([sRes, eRes]) => {
+    Promise.all([listExerciseSeries('CO', true), listExercises('CO', true)]).then(([sRes, eRes]) => {
       if (!mounted) return;
       if (sRes.error) setSeries([]);
       else if (sRes.data) setSeries(sRes.data);
@@ -131,7 +134,10 @@ export function ComprehensionOralePage() {
     });
   }
 
+  const isLocked = sessionStatus === 'submitted' || sessionStatus === 'evaluated';
+
   async function handleSelectOption(questionId: string, optionId: string) {
+    if (isLocked) return;
     setSelectedAnswers((prev) => ({ ...prev, [questionId]: optionId }));
 
     if (!sessionId) return;
@@ -211,8 +217,18 @@ export function ComprehensionOralePage() {
     setSessionId(null);
   }
 
-  const audioSrc = currentQuestion?.audioUrl || activeExercise?.audioUrl || '';
-  const imageSrc = currentQuestion?.imageUrl || activeExercise?.imageUrl || '';
+  const rawAudioPath = currentQuestion?.audioUrl || activeExercise?.audioUrl || '';
+  const rawImagePath = currentQuestion?.imageUrl || activeExercise?.imageUrl || '';
+  const signedAudio = useSignedMediaUrl(rawAudioPath);
+  const signedImage = useSignedMediaUrl(rawImagePath);
+
+  useEffect(() => {
+    setAudioPlaybackError(false);
+  }, [rawAudioPath, signedAudio.url]);
+
+  useEffect(() => {
+    setImageLoadError(false);
+  }, [rawImagePath, signedImage.url]);
 
   return (
     <AppShell
@@ -373,6 +389,7 @@ export function ComprehensionOralePage() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-12 items-center">
             <div className="md:col-span-5">
               <ExamTimer
+                key={`co-timer-${activeExercise?.id ?? 'empty'}-${activeExercise?.durationSeconds ?? MODULE_REFERENCE_SPECS.CO.durationSeconds}`}
                 label={
                   view === 'exam'
                     ? t('Chronomètre d’examen', 'Exam Timer')
@@ -430,13 +447,34 @@ export function ComprehensionOralePage() {
 
                 {/* Associated image slot */}
                 <div className="flex min-h-[190px] items-center justify-center rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] p-4">
-                  {imageSrc ? (
-                    <img
-                      src={imageSrc}
-                      alt={t('Visuel associé à la question', 'Associated listening visual')}
-                      referrerPolicy="no-referrer"
-                      className="max-h-72 w-auto rounded-md object-contain"
-                    />
+                  {rawImagePath ? (
+                    signedImage.loading ? (
+                      <span className="text-xs text-[#64748B]">
+                        {t('Chargement sécurisé du visuel...', 'Loading visual securely...')}
+                      </span>
+                    ) : signedImage.error || imageLoadError || !signedImage.url ? (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          {signedImage.error ||
+                            t(
+                              'Impossible de charger l’image associée à cette question.',
+                              'Unable to load the image associated with this question.'
+                            )}
+                        </span>
+                      </div>
+                    ) : (
+                      <img
+                        src={signedImage.url}
+                        alt={t('Visuel associé à la question', 'Associated listening visual')}
+                        referrerPolicy="no-referrer"
+                        onError={() => setImageLoadError(true)}
+                        className="max-h-72 w-auto rounded-md object-contain"
+                      />
+                    )
                   ) : (
                     <div className="flex flex-col items-center gap-2 text-center text-[#64748B]">
                       <ImageIcon className="w-6 h-6" aria-hidden="true" />
@@ -465,8 +503,33 @@ export function ComprehensionOralePage() {
                           : t('Aucun audio chargé', 'No audio loaded')}
                     </span>
                   </div>
-                  {audioSrc ? (
-                    <audio controls src={audioSrc} className="w-full" />
+                  {rawAudioPath ? (
+                    signedAudio.loading ? (
+                      <p className="text-xs text-[#64748B]">
+                        {t('Génération du lien audio sécurisé...', 'Generating secure audio link...')}
+                      </p>
+                    ) : signedAudio.error || audioPlaybackError || !signedAudio.url ? (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>
+                          {signedAudio.error ||
+                            t(
+                              'Impossible de lire le fichier audio associé à cette question.',
+                              'Unable to play the audio file associated with this question.'
+                            )}
+                        </span>
+                      </div>
+                    ) : (
+                      <audio
+                        controls
+                        src={signedAudio.url}
+                        onError={() => setAudioPlaybackError(true)}
+                        className="w-full"
+                      />
+                    )
                   ) : (
                     <p className="text-xs text-[#64748B]">
                       {t(
@@ -495,6 +558,18 @@ export function ComprehensionOralePage() {
                   </p>
                 </div>
 
+                {isLocked ? (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3 py-2 text-xs text-[#475569]">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'Session soumise : les réponses sont verrouillées en lecture seule.',
+                        'Session submitted: answers are locked read-only.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
                 <div className="space-y-2">
                   {currentQuestion && currentQuestion.options.length > 0 ? (
                     currentQuestion.options.map((opt) => {
@@ -503,8 +578,9 @@ export function ComprehensionOralePage() {
                         <button
                           key={opt.id}
                           type="button"
+                          disabled={isLocked}
                           onClick={() => handleSelectOption(currentQuestion.id, opt.id)}
-                          className={`flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors cursor-pointer ${
+                          className={`flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer ${
                             selected
                               ? 'border-[#1D56EB] bg-[#EFF6FF] text-[#0B162C] font-medium'
                               : 'border-[#E2E7F0] bg-white text-[#334155] hover:bg-[#F8FAFD]'

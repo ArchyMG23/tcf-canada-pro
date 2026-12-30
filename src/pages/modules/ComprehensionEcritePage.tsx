@@ -15,6 +15,7 @@ import { ModuleLibraryView } from './ModuleLibraryShell';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { MODULE_REFERENCE_SPECS } from '../../config/constants';
+import { useSignedMediaUrl } from '../../hooks/useSignedMediaUrl';
 import { listExercises, listExerciseSeries } from '../../services/supabase/database';
 import {
   abandonExamSessionRpc,
@@ -52,7 +53,7 @@ export function ComprehensionEcritePage() {
     if (!isConfigured) return;
     setLibraryLoading(true);
     setLibraryError(null);
-    const [sRes, eRes] = await Promise.all([listExerciseSeries('CE'), listExercises('CE', true)]);
+    const [sRes, eRes] = await Promise.all([listExerciseSeries('CE', true), listExercises('CE', true)]);
     if (sRes.error) setSeries([]);
     else if (sRes.data) setSeries(sRes.data);
     if (eRes.error) setExercises([]);
@@ -67,7 +68,7 @@ export function ComprehensionEcritePage() {
     let mounted = true;
     setLibraryLoading(true);
     setLibraryError(null);
-    Promise.all([listExerciseSeries('CE'), listExercises('CE', true)]).then(([sRes, eRes]) => {
+    Promise.all([listExerciseSeries('CE', true), listExercises('CE', true)]).then(([sRes, eRes]) => {
       if (!mounted) return;
       if (sRes.error) setSeries([]);
       else if (sRes.data) setSeries(sRes.data);
@@ -138,7 +139,10 @@ export function ComprehensionEcritePage() {
     });
   }
 
+  const isLocked = sessionStatus === 'submitted' || sessionStatus === 'evaluated';
+
   async function handleSelectOption(questionId: string, optionId: string) {
+    if (isLocked) return;
     setSelectedAnswers((prev) => ({ ...prev, [questionId]: optionId }));
     if (!sessionId) return;
     const res = await saveAnswerRpc({ sessionId, questionId, selectedOptionId: optionId });
@@ -213,7 +217,8 @@ export function ComprehensionEcritePage() {
     setSessionId(null);
   }
 
-  const documentUrl = currentQuestion?.documentUrl || activeExercise?.documentUrl || '';
+  const rawDocumentPath = currentQuestion?.documentUrl || activeExercise?.documentUrl || '';
+  const signedDocument = useSignedMediaUrl(rawDocumentPath);
 
   return (
     <AppShell
@@ -373,6 +378,7 @@ export function ComprehensionEcritePage() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-12 items-center">
             <div className="md:col-span-5">
               <ExamTimer
+                key={`ce-timer-${activeExercise?.id ?? 'empty'}-${activeExercise?.durationSeconds ?? MODULE_REFERENCE_SPECS.CE.durationSeconds}`}
                 label={t('Chronomètre de lecture (60 min réf.)', 'Reading Exam Timer (60 min ref.)')}
                 initialSeconds={
                   activeExercise?.durationSeconds ?? MODULE_REFERENCE_SPECS.CE.durationSeconds
@@ -479,12 +485,34 @@ export function ComprehensionEcritePage() {
                 <FileText className="w-4 h-4 text-[#64748B] shrink-0" aria-hidden="true" />
               </div>
 
-              {documentUrl ? (
-                <iframe
-                  title={t('Document PDF de lecture', 'Reading document PDF')}
-                  src={documentUrl}
-                  className="mt-4 flex-1 w-full min-h-[420px] rounded-lg border border-[#E2E7F0]"
-                />
+              {rawDocumentPath ? (
+                signedDocument.loading ? (
+                  <div className="mt-4 flex-1 flex items-center justify-center rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] p-8 text-xs text-[#64748B]">
+                    {t(
+                      'Génération du lien sécurisé du document...',
+                      'Generating secure document link...'
+                    )}
+                  </div>
+                ) : signedDocument.error || !signedDocument.url ? (
+                  <div className="mt-4 flex-1 flex items-center justify-center rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-6">
+                    <div className="flex items-start gap-2 text-xs text-[#991B1B]" role="alert">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {signedDocument.error ||
+                          t(
+                            'Impossible de charger le document de lecture associé.',
+                            'Unable to load the associated reading document.'
+                          )}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <iframe
+                    title={t('Document PDF de lecture', 'Reading document PDF')}
+                    src={signedDocument.url}
+                    className="mt-4 flex-1 w-full min-h-[420px] rounded-lg border border-[#E2E7F0]"
+                  />
+                )
               ) : (
                 <div className="mt-4 flex-1 flex flex-col items-center justify-center rounded-lg border border-dashed border-[#CBD3E1] bg-[#F8FAFD] p-8 text-center">
                   <FileText className="w-6 h-6 text-[#64748B] mb-2" aria-hidden="true" />
@@ -529,6 +557,18 @@ export function ComprehensionEcritePage() {
                   </p>
                 </div>
 
+                {isLocked ? (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3 py-2 text-xs text-[#475569]">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'Session soumise : les réponses sont verrouillées en lecture seule.',
+                        'Session submitted: answers are locked read-only.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
                 <div className="space-y-2">
                   {currentQuestion && currentQuestion.options.length > 0 ? (
                     currentQuestion.options.map((opt) => {
@@ -537,8 +577,9 @@ export function ComprehensionEcritePage() {
                         <button
                           key={opt.id}
                           type="button"
+                          disabled={isLocked}
                           onClick={() => handleSelectOption(currentQuestion.id, opt.id)}
-                          className={`flex w-full items-start gap-3 rounded-lg border px-3.5 py-2.5 text-left text-sm transition-colors cursor-pointer ${
+                          className={`flex w-full items-start gap-3 rounded-lg border px-3.5 py-2.5 text-left text-sm transition-colors disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer ${
                             selected
                               ? 'border-[#1D56EB] bg-[#EFF6FF] text-[#0B162C] font-medium'
                               : 'border-[#E2E7F0] bg-white text-[#334155] hover:bg-[#F8FAFD]'

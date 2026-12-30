@@ -337,6 +337,9 @@ export async function fetchUserProfile(userId: string): Promise<ServiceResult<Us
       fullName: profileQuery.data.full_name ? String(profileQuery.data.full_name) : null,
       phone: profileQuery.data.phone ? String(profileQuery.data.phone) : null,
       targetNclc: null,
+      accountStatus: profileQuery.data.account_status
+        ? String(profileQuery.data.account_status)
+        : null,
       role,
       createdAt: String(profileQuery.data.created_at || ''),
     },

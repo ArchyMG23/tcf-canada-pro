@@ -16,6 +16,88 @@ export const PRIVATE_STORAGE_BUCKETS = {
 
 export const STORAGE_BUCKETS = PRIVATE_STORAGE_BUCKETS;
 
+const MAX_ASSET_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
+const BLOCKED_EXTENSIONS = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.php',
+  '.sh',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.exe',
+  '.dll',
+  '.xml',
+]);
+
+function isSafeStoragePath(objectPath: string): boolean {
+  if (!objectPath || objectPath.length > 512) return false;
+  if (objectPath !== objectPath.trim()) return false;
+  if (
+    objectPath.startsWith('/') ||
+    objectPath.includes('..') ||
+    objectPath.includes('\\') ||
+    objectPath.includes('%') ||
+    objectPath.includes('//')
+  ) {
+    return false;
+  }
+  if (!/^[a-zA-Z0-9._\-/]+$/.test(objectPath)) return false;
+  return objectPath.split('/').every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+function isSafeSignedUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'https:') return true;
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFolderPath(folder: string): string {
+  return folder
+    .split('/')
+    .map((segment) => segment.replace(/[^a-zA-Z0-9_-]/g, ''))
+    .filter(Boolean)
+    .join('/');
+}
+
+function hasBlockedExtension(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx === -1) return false;
+  return BLOCKED_EXTENSIONS.has(lower.slice(dotIdx));
+}
+
+function isAllowedMimeForBucket(bucket: StorageBucketName, mimeType: string): boolean {
+  const lower = mimeType.toLowerCase();
+  if (bucket === PRIVATE_STORAGE_BUCKETS.oralRecordings) {
+    return lower.startsWith('audio/');
+  }
+  if (!lower) return true;
+  if (lower.includes('svg') || lower.includes('html') || lower.includes('javascript')) {
+    return false;
+  }
+  return (
+    lower === 'application/pdf' ||
+    lower.startsWith('image/') ||
+    lower.startsWith('audio/') ||
+    lower.startsWith('video/')
+  );
+}
+
 export async function uploadPrivateAsset(payload: {
   bucket: StorageBucketName;
   file: File;
@@ -26,15 +108,28 @@ export async function uploadPrivateAsset(payload: {
     return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
+  if (payload.file.size <= 0) {
+    return { data: null, error: 'Le fichier sélectionné est vide.' };
+  }
+  if (payload.file.size > MAX_ASSET_BYTES) {
+    return { data: null, error: 'Le fichier dépasse la limite autorisée (50 Mo).' };
+  }
+  if (hasBlockedExtension(payload.file.name)) {
+    return { data: null, error: 'Ce type de fichier est interdit par sécurité.' };
+  }
+  if (!isAllowedMimeForBucket(payload.bucket, payload.file.type)) {
+    return { data: null, error: 'Ce format de fichier n’est pas autorisé dans cet espace.' };
+  }
+
   const safeName = payload.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const cleanFolder = payload.folder
-    .split('/')
-    .map((segment) => segment.replace(/[^a-zA-Z0-9_-]/g, ''))
-    .filter(Boolean)
-    .join('/');
+  const cleanFolder = sanitizeFolderPath(payload.folder);
   const objectPath = cleanFolder
     ? `${cleanFolder}/${Date.now()}_${safeName}`
     : `${Date.now()}_${safeName}`;
+
+  if (!isSafeStoragePath(objectPath)) {
+    return { data: null, error: 'Chemin de fichier invalide.' };
+  }
 
   const { error } = await client.storage.from(payload.bucket).upload(objectPath, payload.file, {
     upsert: false,
@@ -59,21 +154,40 @@ export async function uploadOralRecording(payload: {
     return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
+  if (payload.audioBlob.size <= 0) {
+    return { data: null, error: 'L’enregistrement audio est vide.' };
+  }
+  if (payload.audioBlob.size > MAX_AUDIO_BYTES) {
+    return { data: null, error: 'L’enregistrement dépasse la taille maximale autorisée (25 Mo).' };
+  }
+  const blobMime = (payload.audioBlob.type || 'audio/webm').toLowerCase();
+  if (!blobMime.startsWith('audio/')) {
+    return { data: null, error: 'Format audio invalide pour cet enregistrement.' };
+  }
+
+  const safeUserId = payload.userId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeUserId) {
+    return { data: null, error: 'Identifiant utilisateur invalide.' };
+  }
   const sessionFolder = payload.sessionId
-    ? payload.sessionId.replace(/[^a-zA-Z0-9_-]/g, '')
+    ? payload.sessionId.replace(/[^a-zA-Z0-9_-]/g, '') || 'unassigned'
     : 'unassigned';
-  const extension = payload.audioBlob.type.includes('ogg')
+  const extension = blobMime.includes('ogg')
     ? 'ogg'
-    : payload.audioBlob.type.includes('mp4')
+    : blobMime.includes('mp4')
       ? 'm4a'
       : 'webm';
-  const objectPath = `${payload.userId}/${sessionFolder}/task_${payload.taskNumber}_${Date.now()}.${extension}`;
+  const objectPath = `${safeUserId}/${sessionFolder}/task_${payload.taskNumber}_${Date.now()}.${extension}`;
+
+  if (!isSafeStoragePath(objectPath)) {
+    return { data: null, error: 'Chemin d’enregistrement invalide.' };
+  }
 
   const { error } = await client.storage
     .from(PRIVATE_STORAGE_BUCKETS.oralRecordings)
     .upload(objectPath, payload.audioBlob, {
       upsert: false,
-      contentType: payload.audioBlob.type || 'audio/webm',
+      contentType: blobMime,
     });
 
   if (error) {
@@ -89,22 +203,23 @@ export async function uploadOralRecording(payload: {
 export async function createSignedMediaUrl(
   bucket: StorageBucketName,
   objectPath: string,
-  expiresInSeconds = 3600
+  expiresInSeconds = 600
 ): Promise<ServiceResult<string>> {
   const client = getSupabaseClient();
   if (!client) {
     return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
-  if (!objectPath || objectPath.startsWith('/') || objectPath.includes('..')) {
+  if (!isSafeStoragePath(objectPath)) {
     return { data: null, error: 'Chemin de fichier invalide.' };
   }
 
+  const boundedExpiry = Math.min(Math.max(Math.floor(expiresInSeconds), 60), 3600);
   const { data, error } = await client.storage
     .from(bucket)
-    .createSignedUrl(objectPath, expiresInSeconds);
+    .createSignedUrl(objectPath, boundedExpiry);
 
-  if (error || !data?.signedUrl) {
+  if (error || !data?.signedUrl || !isSafeSignedUrl(data.signedUrl)) {
     return {
       data: null,
       error: translateSupabaseError(
@@ -126,7 +241,8 @@ export async function listPrivateBucketFiles(
     return { data: [], error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
   }
 
-  const { data, error } = await client.storage.from(bucket).list(folder, {
+  const cleanFolder = sanitizeFolderPath(folder);
+  const { data, error } = await client.storage.from(bucket).list(cleanFolder, {
     limit: 100,
     sortBy: { column: 'created_at', order: 'desc' },
   });
@@ -140,7 +256,7 @@ export async function listPrivateBucketFiles(
       .filter((item) => item.name !== '.emptyFolderPlaceholder')
       .map((item) => ({
         name: item.name,
-        path: folder ? `${folder}/${item.name}` : item.name,
+        path: cleanFolder ? `${cleanFolder}/${item.name}` : item.name,
         sizeBytes: typeof item.metadata?.size === 'number' ? item.metadata.size : 0,
         createdAt: item.created_at || '',
       })),

@@ -1,0 +1,3 @@
+policyname,cmd,roles,using_expression,with_check
+roles_manage,ALL,{authenticated},( SELECT private.is_super_admin() AS is_super_admin),( SELECT private.is_super_admin() AS is_super_admin)
+roles_read,SELECT,{authenticated},((user_id = ( SELECT auth.uid() AS uid)) OR ( SELECT private.is_admin() AS is_admin)),null

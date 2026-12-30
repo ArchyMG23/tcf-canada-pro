@@ -57,6 +57,7 @@ export function AdminSessionsResultsPage() {
   function formatSessionStatus(status: ExamSession['status']): string {
     if (status === 'evaluated') return t('Évaluée', 'Evaluated');
     if (status === 'submitted') return t('Soumise', 'Submitted');
+    if (status === 'abandoned') return t('Abandonnée', 'Abandoned');
     return t('En cours', 'In progress');
   }
 

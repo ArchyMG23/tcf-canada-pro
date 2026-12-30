@@ -109,18 +109,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        setSession(activeSession);
-        setUser(activeSession.user);
-        setDeviceStatus('verified');
-        setDeviceError(null);
-
         const [profileRes, rolesRes] = await Promise.all([
           fetchUserProfile(activeSession.user.id),
           fetchUserRoles(activeSession.user.id),
         ]);
         if (!mounted) return;
+        if (profileRes.data?.accountStatus === 'suspended') {
+          await client!.auth.signOut();
+          if (!mounted) return;
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setRoles([]);
+          setDeviceStatus('rejected');
+          setDeviceError(
+            profileRes.data.restrictionReason ||
+              'Votre compte est actuellement suspendu. Veuillez contacter l’administration.'
+          );
+          setLoading(false);
+          return;
+        }
+        setSession(activeSession);
+        setUser(activeSession.user);
+        setDeviceStatus('verified');
+        setDeviceError(null);
         setProfile(profileRes.data ?? null);
-        setRoles(rolesRes.data ?? []);
+        setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
         setLoading(false);
       }
 
@@ -148,6 +162,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (event === 'TOKEN_REFRESHED' && nextSession) {
           setSession(nextSession);
           setUser(nextSession.user);
+          Promise.all([
+            fetchUserProfile(nextSession.user.id),
+            fetchUserRoles(nextSession.user.id),
+          ]).then(async ([profileRes, rolesRes]) => {
+            if (!mounted) return;
+            if (profileRes.data?.accountStatus === 'suspended') {
+              await client.auth.signOut();
+              if (!mounted) return;
+              setSession(null);
+              setUser(null);
+              setProfile(null);
+              setRoles([]);
+              setDeviceStatus('rejected');
+              setDeviceError(
+                'Votre compte est actuellement suspendu. Veuillez contacter l’administration.'
+              );
+              return;
+            }
+            if (profileRes.data) setProfile(profileRes.data);
+            setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
+          });
         }
       });
 
@@ -201,17 +236,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           };
         }
 
-        setSession(res.data.session);
-        setUser(res.data.user);
-        setDeviceStatus('verified');
-        setDeviceError(null);
-
         const [profileRes, rolesRes] = await Promise.all([
           fetchUserProfile(res.data.user.id),
           fetchUserRoles(res.data.user.id),
         ]);
+
+        if (profileRes.data?.accountStatus === 'suspended') {
+          await signOutCurrentUser();
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setRoles([]);
+          setDeviceStatus('rejected');
+          const msg =
+            'Votre compte est actuellement suspendu. Veuillez contacter l’administration.';
+          setDeviceError(msg);
+          return { ok: false, error: msg, deviceStatus: 'rejected' };
+        }
+
+        setSession(res.data.session);
+        setUser(res.data.user);
+        setDeviceStatus('verified');
+        setDeviceError(null);
         setProfile(profileRes.data ?? null);
-        setRoles(rolesRes.data ?? []);
+        setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
 
         return { ok: true, error: null, deviceStatus: 'verified' };
       },
@@ -231,6 +279,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           fetchUserProfile(user.id),
           fetchUserRoles(user.id),
         ]);
+        if (profileRes.data?.accountStatus === 'suspended') {
+          await signOutCurrentUser();
+          setSession(null);
+          setUser(null);
+          setProfile(null);
+          setRoles([]);
+          setDeviceStatus('rejected');
+          setDeviceError(
+            'Votre compte est actuellement suspendu. Veuillez contacter l’administration.'
+          );
+          return;
+        }
         if (profileRes.data) setProfile(profileRes.data);
         setRoles(rolesRes.error ? [] : (rolesRes.data ?? []));
       },

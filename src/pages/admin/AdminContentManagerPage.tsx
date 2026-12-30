@@ -1,9 +1,21 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { FolderKanban, AlertCircle, CheckCircle2, Trash2, Pencil } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import {
+  FolderKanban,
+  AlertCircle,
+  CheckCircle2,
+  Trash2,
+  Pencil,
+  Search,
+  Eye,
+  EyeOff,
+  ArrowUp,
+  ArrowDown,
+} from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { EmptyState } from '../../components/shared/EmptyState';
+import { ErrorState } from '../../components/shared/ErrorState';
 import { StatusText } from '../../components/shared/StatusText';
-import { EE_TASK_WORD_RANGES, EO_TASK_TIMING_DEFAULTS } from '../../config/constants';
+import { EO_TASK_TIMING_DEFAULTS } from '../../config/constants';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -11,17 +23,20 @@ import {
   createExerciseQuestion,
   createExerciseSeries,
   deleteExercise,
+  deleteExerciseQuestion,
   deleteExerciseSeries,
   listExamCategories,
   listExercises,
   listExerciseSeries,
   updateExercise,
+  updateExerciseQuestion,
   updateExerciseSeries,
 } from '../../services/supabase/database';
 import type {
   ContentStatus,
   ExamCategory,
   Exercise,
+  ExerciseQuestion,
   ExerciseSeries,
   TcfModuleCode,
 } from '../../types';
@@ -35,10 +50,18 @@ export function AdminContentManagerPage() {
   const [categories, setCategories] = useState<ExamCategory[]>([]);
   const [series, setSeries] = useState<ExerciseSeries[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [moduleFilter, setModuleFilter] = useState<'ALL' | TcfModuleCode>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | ContentStatus>('ALL');
 
   const [notice, setNotice] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [previewExerciseId, setPreviewExerciseId] = useState<string | null>(null);
 
   // Series form state
   const [editingSeriesId, setEditingSeriesId] = useState<string | null>(null);
@@ -46,31 +69,33 @@ export function AdminContentManagerPage() {
   const [seriesCategoryId, setSeriesCategoryId] = useState('');
   const [seriesTitle, setSeriesTitle] = useState('');
   const [seriesDescription, setSeriesDescription] = useState('');
+  const [seriesDisplayOrder, setSeriesDisplayOrder] = useState('1');
   const [seriesStatus, setSeriesStatus] = useState<ContentStatus>('draft');
 
-  // Exercise form state
+  // Exercise form state (strictly real `exercises` / `exercise_sections` / `exercise_media` columns)
   const [editingExerciseId, setEditingExerciseId] = useState<string | null>(null);
   const [moduleCode, setModuleCode] = useState<TcfModuleCode>('CO');
   const [exerciseSeriesId, setExerciseSeriesId] = useState('');
   const [title, setTitle] = useState('');
   const [instructions, setInstructions] = useState('');
-  const [methodology, setMethodology] = useState('');
-  const [modelResponse, setModelResponse] = useState('');
+  const [description, setDescription] = useState('');
   const [taskNumber, setTaskNumber] = useState<'none' | '1' | '2' | '3'>('none');
+  const [exerciseDisplayOrder, setExerciseDisplayOrder] = useState('1');
   const [durationSeconds, setDurationSeconds] = useState('');
   const [preparationSeconds, setPreparationSeconds] = useState('');
-  const [minWords, setMinWords] = useState('');
-  const [maxWords, setMaxWords] = useState('');
   const [audioUrl, setAudioUrl] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [documentUrl, setDocumentUrl] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [status, setStatus] = useState<ContentStatus>('draft');
 
-  // Question form state (CO / CE)
+  // Question form state (supports QCM for CO/CE AND open-ended for EO/EE)
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [qExerciseId, setQExerciseId] = useState('');
   const [qSortOrder, setQSortOrder] = useState('1');
   const [qPrompt, setQPrompt] = useState('');
+  const [qInstructions, setQInstructions] = useState('');
+  const [qPoints, setQPoints] = useState('1');
   const [qOptA, setQOptA] = useState('');
   const [qOptB, setQOptB] = useState('');
   const [qOptC, setQOptC] = useState('');
@@ -80,40 +105,34 @@ export function AdminContentManagerPage() {
   const [qImageUrl, setQImageUrl] = useState('');
   const [qDocumentUrl, setQDocumentUrl] = useState('');
 
-  async function refreshAll() {
+  const refreshAll = useCallback(async () => {
     if (!isConfigured || !isAdmin) return;
+    setLoading(true);
+    setLoadError(null);
     const [cRes, sRes, eRes] = await Promise.all([
       listExamCategories(),
-      listExerciseSeries(),
+      listExerciseSeries(undefined, false),
       listExercises(undefined, false),
     ]);
     if (cRes.data) setCategories(cRes.data);
     if (sRes.data) setSeries(sRes.data);
     if (eRes.data) setExercises(eRes.data);
-    const loadError = cRes.error || sRes.error || eRes.error;
-    if (loadError) {
-      setNotice({ tone: 'warn', text: loadError });
-    }
-  }
+    const err = cRes.error || sRes.error || eRes.error;
+    if (err) setLoadError(err);
+    setLoading(false);
+  }, [isConfigured, isAdmin]);
 
   useEffect(() => {
     refreshAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isConfigured, isAdmin]);
+  }, [refreshAll]);
 
   function handleModuleOrTaskChange(nextMod: TcfModuleCode, nextTask: 'none' | '1' | '2' | '3') {
     setModuleCode(nextMod);
     setTaskNumber(nextTask);
-    if (nextTask !== 'none') {
+    if (nextTask !== 'none' && nextMod === 'EO') {
       const taskNum = Number(nextTask) as 1 | 2 | 3;
-      if (nextMod === 'EE') {
-        setMinWords(String(EE_TASK_WORD_RANGES[taskNum].min));
-        setMaxWords(String(EE_TASK_WORD_RANGES[taskNum].max));
-      }
-      if (nextMod === 'EO') {
-        setPreparationSeconds(String(EO_TASK_TIMING_DEFAULTS[taskNum].prepSeconds));
-        setDurationSeconds(String(EO_TASK_TIMING_DEFAULTS[taskNum].responseSeconds));
-      }
+      setPreparationSeconds(String(EO_TASK_TIMING_DEFAULTS[taskNum].prepSeconds));
+      setDurationSeconds(String(EO_TASK_TIMING_DEFAULTS[taskNum].responseSeconds));
     }
   }
 
@@ -122,6 +141,7 @@ export function AdminContentManagerPage() {
     setSeriesTitle('');
     setSeriesDescription('');
     setSeriesCategoryId('');
+    setSeriesDisplayOrder('1');
     setSeriesStatus('draft');
   }
 
@@ -130,13 +150,11 @@ export function AdminContentManagerPage() {
     setExerciseSeriesId('');
     setTitle('');
     setInstructions('');
-    setMethodology('');
-    setModelResponse('');
+    setDescription('');
     setTaskNumber('none');
+    setExerciseDisplayOrder('1');
     setDurationSeconds('');
     setPreparationSeconds('');
-    setMinWords('');
-    setMaxWords('');
     setAudioUrl('');
     setImageUrl('');
     setDocumentUrl('');
@@ -144,23 +162,33 @@ export function AdminContentManagerPage() {
     setStatus('draft');
   }
 
+  function resetQuestionForm() {
+    setEditingQuestionId(null);
+    setQPrompt('');
+    setQInstructions('');
+    setQPoints('1');
+    setQOptA('');
+    setQOptB('');
+    setQOptC('');
+    setQOptD('');
+    setQAudioUrl('');
+    setQImageUrl('');
+    setQDocumentUrl('');
+  }
+
   async function handleSubmitSeries(e: FormEvent) {
     e.preventDefault();
     setNotice(null);
-    if (!isAdmin) {
-      setNotice({
-        tone: 'warn',
-        text: t('Droits administrateur requis.', 'Administrator permissions required.'),
-      });
-      return;
-    }
+    if (!isAdmin) return;
     setBusy(true);
+    const displayOrder = Math.max(1, Number(seriesDisplayOrder) || 1);
     const res = editingSeriesId
       ? await updateExerciseSeries(editingSeriesId, {
           moduleCode: seriesModule,
           categoryId: seriesCategoryId || null,
           title: seriesTitle,
           description: seriesDescription || null,
+          displayOrder,
           status: seriesStatus,
         })
       : await createExerciseSeries({
@@ -168,6 +196,7 @@ export function AdminContentManagerPage() {
           categoryId: seriesCategoryId || null,
           title: seriesTitle,
           description: seriesDescription || null,
+          displayOrder,
           status: seriesStatus,
         });
     setBusy(false);
@@ -183,6 +212,25 @@ export function AdminContentManagerPage() {
         : t('Série créée dans Supabase.', 'Series created in Supabase.'),
     });
     resetSeriesForm();
+    await refreshAll();
+  }
+
+  async function handleToggleSeriesPublish(row: ExerciseSeries) {
+    const nextStatus: ContentStatus = row.status === 'published' ? 'unpublished' : 'published';
+    setBusy(true);
+    const res = await updateExerciseSeries(row.id, { status: nextStatus });
+    setBusy(false);
+    if (res.error) {
+      setNotice({ tone: 'warn', text: res.error });
+      return;
+    }
+    setNotice({
+      tone: 'ok',
+      text:
+        nextStatus === 'published'
+          ? t('Série publiée.', 'Series published.')
+          : t('Série dépubliée.', 'Series unpublished.'),
+    });
     await refreshAll();
   }
 
@@ -202,13 +250,7 @@ export function AdminContentManagerPage() {
   async function handleSubmitExercise(e: FormEvent) {
     e.preventDefault();
     setNotice(null);
-    if (!isAdmin) {
-      setNotice({
-        tone: 'warn',
-        text: t('Droits administrateur requis.', 'Administrator permissions required.'),
-      });
-      return;
-    }
+    if (!isAdmin) return;
 
     const payload = {
       seriesId: exerciseSeriesId || null,
@@ -216,13 +258,13 @@ export function AdminContentManagerPage() {
       taskNumber: taskNumber === 'none' ? null : (Number(taskNumber) as 1 | 2 | 3),
       title,
       instructions,
-      methodology: methodology || null,
-      modelResponse: modelResponse || null,
+      methodology: description || null,
       status,
+      displayOrder: Math.max(1, Number(exerciseDisplayOrder) || 1),
       durationSeconds: durationSeconds.trim() ? Number(durationSeconds) : null,
       preparationSeconds: preparationSeconds.trim() ? Number(preparationSeconds) : null,
-      minWords: minWords.trim() ? Number(minWords) : null,
-      maxWords: maxWords.trim() ? Number(maxWords) : null,
+      minWords: null,
+      maxWords: null,
       audioUrl: audioUrl || null,
       imageUrl: imageUrl || null,
       documentUrl: documentUrl || null,
@@ -249,6 +291,25 @@ export function AdminContentManagerPage() {
     await refreshAll();
   }
 
+  async function handleToggleExercisePublish(row: Exercise) {
+    const nextStatus: ContentStatus = row.status === 'published' ? 'unpublished' : 'published';
+    setBusy(true);
+    const res = await updateExercise(row.id, { status: nextStatus });
+    setBusy(false);
+    if (res.error) {
+      setNotice({ tone: 'warn', text: res.error });
+      return;
+    }
+    setNotice({
+      tone: 'ok',
+      text:
+        nextStatus === 'published'
+          ? t('Exercice publié.', 'Exercise published.')
+          : t('Exercice dépublié.', 'Exercise unpublished.'),
+    });
+    await refreshAll();
+  }
+
   async function handleDeleteExercise(exerciseId: string) {
     setBusy(true);
     const res = await deleteExercise(exerciseId);
@@ -262,28 +323,50 @@ export function AdminContentManagerPage() {
     await refreshAll();
   }
 
+  const selectedQExercise = exercises.find((ex) => ex.id === qExerciseId) ?? null;
+  const isOpenEndedModule =
+    selectedQExercise?.moduleCode === 'EO' || selectedQExercise?.moduleCode === 'EE';
+
   async function handleSubmitQuestion(e: FormEvent) {
     e.preventDefault();
     setNotice(null);
-    if (!isAdmin) {
-      setNotice({
-        tone: 'warn',
-        text: t('Droits administrateur requis.', 'Administrator permissions required.'),
+    if (!isAdmin || !qExerciseId) return;
+
+    setBusy(true);
+    if (editingQuestionId) {
+      const res = await updateExerciseQuestion(editingQuestionId, {
+        prompt: qPrompt,
+        instructions: qInstructions || null,
+        sortOrder: Math.max(1, Number(qSortOrder) || 1),
+        points: qPoints.trim() ? Number(qPoints) : 1,
       });
+      setBusy(false);
+      if (res.error) {
+        setNotice({ tone: 'warn', text: res.error });
+        return;
+      }
+      setNotice({ tone: 'ok', text: t('Question mise à jour.', 'Question updated.') });
+      resetQuestionForm();
+      await refreshAll();
       return;
     }
-    setBusy(true);
+
     const res = await createExerciseQuestion({
       exerciseId: qExerciseId,
-      sortOrder: Number(qSortOrder) || 1,
+      sortOrder: Math.max(1, Number(qSortOrder) || 1),
       prompt: qPrompt,
-      options: [
-        { label: 'A', text: qOptA },
-        { label: 'B', text: qOptB },
-        { label: 'C', text: qOptC },
-        { label: 'D', text: qOptD },
-      ],
-      correctOptionKey: qCorrect,
+      questionType: isOpenEndedModule ? 'open_ended' : 'multiple_choice',
+      instructions: qInstructions || null,
+      points: qPoints.trim() ? Number(qPoints) : 1,
+      options: isOpenEndedModule
+        ? undefined
+        : [
+            { label: 'A', text: qOptA },
+            { label: 'B', text: qOptB },
+            { label: 'C', text: qOptC },
+            { label: 'D', text: qOptD },
+          ],
+      correctOptionKey: isOpenEndedModule ? undefined : qCorrect,
       audioUrl: qAudioUrl || null,
       imageUrl: qImageUrl || null,
       documentUrl: qDocumentUrl || null,
@@ -296,17 +379,48 @@ export function AdminContentManagerPage() {
     }
     setNotice({
       tone: 'ok',
-      text: t('Question QCM ajoutée à l’exercice.', 'Multiple-choice question added.'),
+      text: isOpenEndedModule
+        ? t('Question ouverte ajoutée à l’exercice.', 'Open-ended question added.')
+        : t('Question QCM ajoutée à l’exercice.', 'Multiple-choice question added.'),
     });
-    setQPrompt('');
-    setQOptA('');
-    setQOptB('');
-    setQOptC('');
-    setQOptD('');
-    setQAudioUrl('');
-    setQImageUrl('');
-    setQDocumentUrl('');
+    resetQuestionForm();
     setQSortOrder(String((Number(qSortOrder) || 1) + 1));
+    await refreshAll();
+  }
+
+  async function handleMoveQuestion(q: ExerciseQuestion, direction: -1 | 1) {
+    if (!selectedQExercise) return;
+    const sorted = [...selectedQExercise.questions].sort((a, b) => a.sortOrder - b.sortOrder);
+    const idx = sorted.findIndex((item) => item.id === q.id);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= sorted.length) return;
+    const target = sorted[swapIdx];
+
+    setBusy(true);
+    const [r1, r2] = await Promise.all([
+      updateExerciseQuestion(q.id, { sortOrder: target.sortOrder }),
+      updateExerciseQuestion(target.id, { sortOrder: q.sortOrder }),
+    ]);
+    setBusy(false);
+    if (r1.error || r2.error) {
+      setNotice({ tone: 'warn', text: r1.error || r2.error || '' });
+      return;
+    }
+    await refreshAll();
+  }
+
+  async function handleDeleteQuestion(questionId: string) {
+    setBusy(true);
+    const res = await deleteExerciseQuestion(questionId);
+    setBusy(false);
+    setConfirmDeleteId(null);
+    if (res.error) {
+      setNotice({ tone: 'warn', text: res.error });
+      return;
+    }
+    setNotice({ tone: 'ok', text: t('Question supprimée.', 'Question deleted.') });
+    if (editingQuestionId === questionId) resetQuestionForm();
+    await refreshAll();
   }
 
   function formatStatus(value: ContentStatus): string {
@@ -319,13 +433,28 @@ export function AdminContentManagerPage() {
   function tabLabel(item: ManagerTab): string {
     if (item === 'categories') return t('Catégories', 'Categories');
     if (item === 'series') return t('Séries', 'Series');
-    if (item === 'questions') return t('Questions QCM', 'MCQ Questions');
+    if (item === 'questions') return t('Questions', 'Questions');
     return t('Exercices', 'Exercises');
   }
 
-  const coCeExercises = exercises.filter(
-    (ex) => ex.moduleCode === 'CO' || ex.moduleCode === 'CE'
-  );
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredSeries = series.filter((s) => {
+    if (moduleFilter !== 'ALL' && s.moduleCode !== moduleFilter) return false;
+    if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
+    if (normalizedSearch && !s.title.toLowerCase().includes(normalizedSearch)) return false;
+    return true;
+  });
+
+  const filteredExercises = exercises.filter((ex) => {
+    if (moduleFilter !== 'ALL' && ex.moduleCode !== moduleFilter) return false;
+    if (statusFilter !== 'ALL' && ex.status !== statusFilter) return false;
+    if (normalizedSearch && !ex.title.toLowerCase().includes(normalizedSearch)) return false;
+    return true;
+  });
+
+  const previewExercise = previewExerciseId
+    ? exercises.find((ex) => ex.id === previewExerciseId) ?? null
+    : null;
 
   return (
     <AppShell
@@ -342,6 +471,7 @@ export function AdminContentManagerPage() {
                 setTab(item);
                 setNotice(null);
                 setConfirmDeleteId(null);
+                setPreviewExerciseId(null);
               }}
               className={`rounded-md px-3 py-1.5 text-xs font-medium cursor-pointer ${
                 tab === item ? 'bg-white text-[#0B162C] shadow-xs' : 'text-[#475569]'
@@ -353,10 +483,19 @@ export function AdminContentManagerPage() {
         </div>
       }
     >
+      {loadError ? (
+        <ErrorState
+          title={t('Impossible de charger les contenus', 'Unable to load content')}
+          message={loadError}
+          onRetry={refreshAll}
+          retrying={loading}
+        />
+      ) : null}
+
       {notice ? (
         <div
           role="status"
-          className={`mb-5 flex items-start gap-2 rounded-lg border px-4 py-3 text-xs ${
+          className={`flex items-start gap-2 rounded-lg border px-4 py-3 text-xs ${
             notice.tone === 'ok'
               ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
               : 'border-[#FDE68A] bg-[#FFFBEB] text-[#92400E]'
@@ -371,10 +510,63 @@ export function AdminContentManagerPage() {
         </div>
       ) : null}
 
+      {/* Filters for Series & Exercises */}
+      {tab === 'series' || tab === 'exercises' ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#64748B]"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t('Filtrer par titre...', 'Filter by title...')}
+              className="w-full rounded-lg border border-[#CBD3E1] bg-white pl-9 pr-3 py-1.5 text-xs text-[#0B162C]"
+            />
+          </div>
+          <select
+            value={moduleFilter}
+            onChange={(e) => setModuleFilter(e.target.value as typeof moduleFilter)}
+            className="rounded-lg border border-[#CBD3E1] bg-white px-3 py-1.5 text-xs text-[#0B162C]"
+          >
+            <option value="ALL">{t('Tous les modules', 'All modules')}</option>
+            <option value="CO">CO</option>
+            <option value="CE">CE</option>
+            <option value="EO">EO</option>
+            <option value="EE">EE</option>
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            className="rounded-lg border border-[#CBD3E1] bg-white px-3 py-1.5 text-xs text-[#0B162C]"
+          >
+            <option value="ALL">{t('Tous les statuts', 'All statuses')}</option>
+            <option value="draft">{t('Brouillon', 'Draft')}</option>
+            <option value="published">{t('Publié', 'Published')}</option>
+            <option value="unpublished">{t('Dépublié', 'Unpublished')}</option>
+            <option value="archived">{t('Archivé', 'Archived')}</option>
+          </select>
+        </div>
+      ) : null}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Authoring Form */}
-        <section className="lg:col-span-5 rounded-xl border border-[#E2E7F0] bg-white p-6">
-          {tab === 'series' ? (
+        <section className="lg:col-span-5 rounded-xl border border-[#E2E7F0] bg-white p-6 h-fit">
+          {tab === 'categories' ? (
+            <div className="space-y-2">
+              <h2 className="font-display text-base font-semibold text-[#0B162C]">
+                {t('Catégories officielles (lecture seule)', 'Official categories (read-only)')}
+              </h2>
+              <p className="text-xs text-[#475569] leading-relaxed">
+                {t(
+                  'Les quatre catégories CO, CE, EO et EE proviennent de la table exercise_categories. Aucune catégorie supplémentaire ne doit être créée.',
+                  'The four categories CO, CE, EO, and EE come from exercise_categories.'
+                )}
+              </p>
+            </div>
+          ) : tab === 'series' ? (
             <>
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-base font-semibold text-[#0B162C]">
@@ -420,7 +612,7 @@ export function AdminContentManagerPage() {
                       onChange={(e) => setSeriesCategoryId(e.target.value)}
                       className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
                     >
-                      <option value="">{t('Aucune', 'None')}</option>
+                      <option value="">{t('Auto (par module)', 'Auto (by module)')}</option>
                       {categories
                         .filter((c) => c.moduleCode === seriesModule)
                         .map((c) => (
@@ -442,7 +634,7 @@ export function AdminContentManagerPage() {
                     required
                     value={seriesTitle}
                     onChange={(e) => setSeriesTitle(e.target.value)}
-                    placeholder={t('Ex. Série officielle 01', 'Series title')}
+                    placeholder={t('Ex. Série 01', 'Series title')}
                     className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-sm text-[#0B162C]"
                   />
                 </div>
@@ -460,21 +652,36 @@ export function AdminContentManagerPage() {
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="ser-status" className="block text-xs font-medium text-[#334155]">
-                    {t('Statut', 'Status')}
-                  </label>
-                  <select
-                    id="ser-status"
-                    value={seriesStatus}
-                    onChange={(e) => setSeriesStatus(e.target.value as ContentStatus)}
-                    className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
-                  >
-                    <option value="draft">{t('Brouillon', 'Draft')}</option>
-                    <option value="published">{t('Publié', 'Published')}</option>
-                    <option value="unpublished">{t('Dépublié', 'Unpublished')}</option>
-                    <option value="archived">{t('Archivé', 'Archived')}</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="ser-order" className="block text-xs font-medium text-[#334155]">
+                      {t('Ordre d’affichage', 'Display order')}
+                    </label>
+                    <input
+                      id="ser-order"
+                      type="number"
+                      min={1}
+                      value={seriesDisplayOrder}
+                      onChange={(e) => setSeriesDisplayOrder(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-sm text-[#0B162C]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ser-status" className="block text-xs font-medium text-[#334155]">
+                      {t('Statut', 'Status')}
+                    </label>
+                    <select
+                      id="ser-status"
+                      value={seriesStatus}
+                      onChange={(e) => setSeriesStatus(e.target.value as ContentStatus)}
+                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
+                    >
+                      <option value="draft">{t('Brouillon', 'Draft')}</option>
+                      <option value="published">{t('Publié', 'Published')}</option>
+                      <option value="unpublished">{t('Dépublié', 'Unpublished')}</option>
+                      <option value="archived">{t('Archivé', 'Archived')}</option>
+                    </select>
+                  </div>
                 </div>
 
                 <button
@@ -490,31 +697,54 @@ export function AdminContentManagerPage() {
             </>
           ) : tab === 'questions' ? (
             <>
-              <h2 className="font-display text-base font-semibold text-[#0B162C]">
-                {t('Ajouter une question QCM (CO / CE)', 'Add MCQ Question (CO / CE)')}
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-base font-semibold text-[#0B162C]">
+                  {editingQuestionId
+                    ? t('Modifier la question', 'Edit question')
+                    : t('Ajouter une question', 'Add question')}
+                </h2>
+                {editingQuestionId ? (
+                  <button
+                    type="button"
+                    onClick={resetQuestionForm}
+                    className="text-xs text-[#64748B] hover:text-[#0B162C] cursor-pointer"
+                  >
+                    {t('Annuler', 'Cancel')}
+                  </button>
+                ) : null}
+              </div>
               <p className="mt-1 text-xs text-[#64748B]">
-                {t(
-                  'Associez les propositions A–D, la bonne réponse et les médias propres à cette question.',
-                  'Attach options A–D, the correct answer key, and question-specific media.'
-                )}
+                {isOpenEndedModule
+                  ? t(
+                      'Question ouverte (EO / EE) : aucun QCM n’est imposé.',
+                      'Open-ended question (EO / EE): no multiple-choice options imposed.'
+                    )
+                  : t(
+                      'Question QCM (CO / CE) : associez les propositions A–D, la bonne réponse privée et les médias éventuels.',
+                      'MCQ question (CO / CE): attach options A–D, private answer key, and optional media.'
+                    )}
               </p>
 
               <form onSubmit={handleSubmitQuestion} className="mt-4 space-y-3.5">
                 <div className="grid grid-cols-3 gap-3">
                   <div className="col-span-2">
                     <label htmlFor="q-ex" className="block text-xs font-medium text-[#334155]">
-                      {t('Exercice CO / CE', 'CO / CE Exercise')}
+                      {t('Exercice', 'Exercise')}
                     </label>
                     <select
                       id="q-ex"
                       required
                       value={qExerciseId}
-                      onChange={(e) => setQExerciseId(e.target.value)}
+                      onChange={(e) => {
+                        setQExerciseId(e.target.value);
+                        resetQuestionForm();
+                        const ex = exercises.find((x) => x.id === e.target.value);
+                        setQSortOrder(String((ex?.questions.length ?? 0) + 1));
+                      }}
                       className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
                     >
                       <option value="">{t('Sélectionner...', 'Select...')}</option>
-                      {coCeExercises.map((ex) => (
+                      {exercises.map((ex) => (
                         <option key={ex.id} value={ex.id}>
                           [{ex.moduleCode}] {ex.title}
                         </option>
@@ -550,74 +780,111 @@ export function AdminContentManagerPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-2">
-                  {(
-                    [
-                      ['A', qOptA, setQOptA],
-                      ['B', qOptB, setQOptB],
-                      ['C', qOptC, setQOptC],
-                      ['D', qOptD, setQOptD],
-                    ] as const
-                  ).map(([lbl, val, setter]) => (
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label htmlFor="q-inst" className="block text-xs font-medium text-[#334155]">
+                      {t('Consignes complémentaires (optionnel)', 'Instructions (optional)')}
+                    </label>
                     <input
-                      key={lbl}
+                      id="q-inst"
                       type="text"
-                      required
-                      value={val}
-                      onChange={(e) => setter(e.target.value)}
-                      placeholder={t(`Proposition ${lbl}`, `Option ${lbl}`)}
+                      value={qInstructions}
+                      onChange={(e) => setQInstructions(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="q-pts" className="block text-xs font-medium text-[#334155]">
+                      {t('Points', 'Points')}
+                    </label>
+                    <input
+                      id="q-pts"
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={qPoints}
+                      onChange={(e) => setQPoints(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                  </div>
+                </div>
+
+                {!editingQuestionId && !isOpenEndedModule ? (
+                  <>
+                    <div className="grid grid-cols-1 gap-2">
+                      {(
+                        [
+                          ['A', qOptA, setQOptA],
+                          ['B', qOptB, setQOptB],
+                          ['C', qOptC, setQOptC],
+                          ['D', qOptD, setQOptD],
+                        ] as const
+                      ).map(([lbl, val, setter]) => (
+                        <input
+                          key={lbl}
+                          type="text"
+                          required
+                          value={val}
+                          onChange={(e) => setter(e.target.value)}
+                          placeholder={t(`Proposition ${lbl}`, `Option ${lbl}`)}
+                          className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                        />
+                      ))}
+                    </div>
+
+                    <div>
+                      <label htmlFor="q-correct" className="block text-xs font-medium text-[#334155]">
+                        {t('Bonne réponse (stockée dans question_option_keys)', 'Correct option (question_option_keys)')}
+                      </label>
+                      <select
+                        id="q-correct"
+                        value={qCorrect}
+                        onChange={(e) => setQCorrect(e.target.value as 'A' | 'B' | 'C' | 'D')}
+                        className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
+                      >
+                        <option value="A">A</option>
+                        <option value="B">B</option>
+                        <option value="C">C</option>
+                        <option value="D">D</option>
+                      </select>
+                    </div>
+                  </>
+                ) : null}
+
+                {!editingQuestionId ? (
+                  <div className="grid grid-cols-1 gap-2 pt-2 border-t border-[#EEF2F7]">
+                    <input
+                      type="text"
+                      value={qAudioUrl}
+                      onChange={(e) => setQAudioUrl(e.target.value)}
+                      placeholder={t('Chemin privé audio (exercise-media)', 'Private audio path (exercise-media)')}
                       className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
                     />
-                  ))}
-                </div>
-
-                <div>
-                  <label htmlFor="q-correct" className="block text-xs font-medium text-[#334155]">
-                    {t('Bonne réponse', 'Correct option')}
-                  </label>
-                  <select
-                    id="q-correct"
-                    value={qCorrect}
-                    onChange={(e) => setQCorrect(e.target.value as 'A' | 'B' | 'C' | 'D')}
-                    className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
-                  >
-                    <option value="A">A</option>
-                    <option value="B">B</option>
-                    <option value="C">C</option>
-                    <option value="D">D</option>
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 pt-2 border-t border-[#EEF2F7]">
-                  <input
-                    type="text"
-                    value={qAudioUrl}
-                    onChange={(e) => setQAudioUrl(e.target.value)}
-                    placeholder={t('Chemin/URL audio de la question (CO)', 'Question audio URL/path (CO)')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="text"
-                    value={qImageUrl}
-                    onChange={(e) => setQImageUrl(e.target.value)}
-                    placeholder={t('Chemin/URL image de la question', 'Question image URL/path')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="text"
-                    value={qDocumentUrl}
-                    onChange={(e) => setQDocumentUrl(e.target.value)}
-                    placeholder={t('Chemin/URL PDF associé (CE)', 'Question PDF URL/path (CE)')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                </div>
+                    <input
+                      type="text"
+                      value={qImageUrl}
+                      onChange={(e) => setQImageUrl(e.target.value)}
+                      placeholder={t('Chemin privé image (exercise-media)', 'Private image path (exercise-media)')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                    <input
+                      type="text"
+                      value={qDocumentUrl}
+                      onChange={(e) => setQDocumentUrl(e.target.value)}
+                      placeholder={t('Chemin privé PDF (exercise-media)', 'Private PDF path (exercise-media)')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                  </div>
+                ) : null}
 
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || !qExerciseId}
                   className="w-full rounded-lg bg-[#1D56EB] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#1746C4] disabled:opacity-50 cursor-pointer"
                 >
-                  {t('Enregistrer la question', 'Save Question')}
+                  {editingQuestionId
+                    ? t('Mettre à jour la question', 'Update Question')
+                    : t('Enregistrer la question', 'Save Question')}
                 </button>
               </form>
             </>
@@ -641,8 +908,8 @@ export function AdminContentManagerPage() {
               </div>
               <p className="mt-1 text-xs text-[#64748B]">
                 {t(
-                  'Enregistré dans la table exercises avec liens vers le bucket privé exercise-media.',
-                  'Saved to the exercises table with links to the private exercise-media bucket.'
+                  'Colonnes réelles de la table exercises (les réponses modèles et corrigés s’enregistrent dans l’onglet Corrections).',
+                  'Uses real exercises table columns (model responses belong in Corrections).'
                 )}
               </p>
 
@@ -660,15 +927,15 @@ export function AdminContentManagerPage() {
                       }
                       className="mt-1 w-full rounded-lg border border-[#CBD3E1] bg-white px-3 py-2 text-sm text-[#0B162C]"
                     >
-                      <option value="CO">{t('CO — Compréhension orale', 'CO — Listening')}</option>
-                      <option value="CE">{t('CE — Compréhension écrite', 'CE — Reading')}</option>
-                      <option value="EO">{t('EO — Expression orale', 'EO — Speaking')}</option>
-                      <option value="EE">{t('EE — Expression écrite', 'EE — Writing')}</option>
+                      <option value="CO">CO — Compréhension orale</option>
+                      <option value="CE">CE — Compréhension écrite</option>
+                      <option value="EO">EO — Expression orale</option>
+                      <option value="EE">EE — Expression écrite</option>
                     </select>
                   </div>
                   <div>
                     <label htmlFor="ex-task" className="block text-xs font-medium text-[#334155]">
-                      {t('Tâche (EO / EE)', 'Task (EO / EE)')}
+                      {t('Section / Tâche (EO / EE)', 'Section / Task')}
                     </label>
                     <select
                       id="ex-task"
@@ -733,11 +1000,40 @@ export function AdminContentManagerPage() {
                     rows={3}
                     value={instructions}
                     onChange={(e) => setInstructions(e.target.value)}
+                    placeholder={
+                      moduleCode === 'EE'
+                        ? t(
+                            'Indiquez la consigne et le nombre de mots attendu (T1 60–120, T2 120–150, T3 120–180)...',
+                            'Include instructions and target word count...'
+                          )
+                        : ''
+                    }
                     className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-sm text-[#0B162C]"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="ex-desc" className="block text-xs font-medium text-[#334155]">
+                    {t('Description / méthodologie', 'Description / methodology')}
+                  </label>
+                  <textarea
+                    id="ex-desc"
+                    rows={2}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-xs text-[#0B162C]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    value={exerciseDisplayOrder}
+                    onChange={(e) => setExerciseDisplayOrder(e.target.value)}
+                    placeholder={t('Ordre', 'Order')}
+                    className="rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                  />
                   <input
                     type="number"
                     min={0}
@@ -751,87 +1047,43 @@ export function AdminContentManagerPage() {
                     min={0}
                     value={preparationSeconds}
                     onChange={(e) => setPreparationSeconds(e.target.value)}
-                    placeholder={t('Préparation (sec)', 'Prep (sec)')}
-                    className="rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={minWords}
-                    onChange={(e) => setMinWords(e.target.value)}
-                    placeholder={t('Mots min (EE)', 'Min words (EE)')}
-                    className="rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    value={maxWords}
-                    onChange={(e) => setMaxWords(e.target.value)}
-                    placeholder={t('Mots max (EE)', 'Max words (EE)')}
+                    placeholder={t('Prép. (sec)', 'Prep (sec)')}
                     className="rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
                   />
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-[#EEF2F7]">
-                  <div className="text-[11px] font-medium text-[#64748B]">
-                    {t('Médias associés (exercise-media)', 'Attached media (exercise-media)')}
-                  </div>
-                  <input
-                    type="text"
-                    value={audioUrl}
-                    onChange={(e) => setAudioUrl(e.target.value)}
-                    placeholder={t('Chemin / URL Audio', 'Audio path / URL')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="text"
-                    value={documentUrl}
-                    onChange={(e) => setDocumentUrl(e.target.value)}
-                    placeholder={t('Chemin / URL Document PDF', 'PDF document path / URL')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="text"
-                    value={imageUrl}
-                    onChange={(e) => setImageUrl(e.target.value)}
-                    placeholder={t('Chemin / URL Image', 'Image path / URL')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                  <input
-                    type="text"
-                    value={videoUrl}
-                    onChange={(e) => setVideoUrl(e.target.value)}
-                    placeholder={t('Chemin / URL Vidéo', 'Video path / URL')}
-                    className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
-                  />
-                </div>
-
-                {moduleCode === 'EE' ? (
-                  <div>
-                    <label htmlFor="ex-meth" className="block text-xs font-medium text-[#334155]">
-                      {t('Méthodologie (EE)', 'Methodology (EE)')}
-                    </label>
-                    <textarea
-                      id="ex-meth"
-                      rows={2}
-                      value={methodology}
-                      onChange={(e) => setMethodology(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-xs text-[#0B162C]"
+                {!editingExerciseId ? (
+                  <div className="space-y-2 pt-2 border-t border-[#EEF2F7]">
+                    <div className="text-[11px] font-medium text-[#64748B]">
+                      {t('Médias initiaux (exercise-media)', 'Initial media paths (exercise-media)')}
+                    </div>
+                    <input
+                      type="text"
+                      value={audioUrl}
+                      onChange={(e) => setAudioUrl(e.target.value)}
+                      placeholder={t('Chemin privé Audio', 'Private audio path')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
                     />
-                  </div>
-                ) : null}
-
-                {moduleCode === 'EO' ? (
-                  <div>
-                    <label htmlFor="ex-model" className="block text-xs font-medium text-[#334155]">
-                      {t('Réponse modèle (EO, verrouillée)', 'Model response (EO, locked)')}
-                    </label>
-                    <textarea
-                      id="ex-model"
-                      rows={2}
-                      value={modelResponse}
-                      onChange={(e) => setModelResponse(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#CBD3E1] px-3 py-2 text-xs text-[#0B162C]"
+                    <input
+                      type="text"
+                      value={documentUrl}
+                      onChange={(e) => setDocumentUrl(e.target.value)}
+                      placeholder={t('Chemin privé PDF', 'Private PDF path')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                    <input
+                      type="text"
+                      value={imageUrl}
+                      onChange={(e) => setImageUrl(e.target.value)}
+                      placeholder={t('Chemin privé Image', 'Private image path')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
+                    />
+                    <input
+                      type="text"
+                      value={videoUrl}
+                      onChange={(e) => setVideoUrl(e.target.value)}
+                      placeholder={t('Chemin privé Vidéo', 'Private video path')}
+                      className="w-full rounded-lg border border-[#CBD3E1] px-3 py-1.5 text-xs text-[#0B162C]"
                     />
                   </div>
                 ) : null}
@@ -868,41 +1120,185 @@ export function AdminContentManagerPage() {
         </section>
 
         {/* Right List */}
-        <section className="lg:col-span-7">
-          {tab === 'categories' && categories.length === 0 ? (
+        <section className="lg:col-span-7 space-y-4">
+          {previewExercise ? (
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-mono text-[#1D4ED8]">
+                    {t('Prévisualisation avant publication', 'Pre-publication preview')} · [
+                    {previewExercise.moduleCode}]
+                  </div>
+                  <h3 className="font-display text-base font-semibold text-[#0B162C]">
+                    {previewExercise.title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewExerciseId(null)}
+                  className="text-xs text-[#1D4ED8] hover:underline cursor-pointer"
+                >
+                  {t('Fermer', 'Close')}
+                </button>
+              </div>
+              <p className="text-xs text-[#1E3A8A] whitespace-pre-wrap">
+                {previewExercise.instructions || t('Aucune consigne saisie.', 'No instructions entered.')}
+              </p>
+              <div className="text-[11px] text-[#334155]">
+                {t('Questions liées :', 'Linked questions:')} {previewExercise.questions.length}
+                {previewExercise.audioUrl ? ' · Audio' : ''}
+                {previewExercise.documentUrl ? ' · PDF' : ''}
+                {previewExercise.imageUrl ? ' · Image' : ''}
+              </div>
+            </div>
+          ) : null}
+
+          {loading ? (
+            <div className="h-44 animate-pulse rounded-xl bg-[#E8ECF3]" />
+          ) : tab === 'questions' ? (
+            !selectedQExercise ? (
+              <EmptyState
+                icon={FolderKanban}
+                title={t('Sélectionnez un exercice', 'Select an exercise')}
+                description={t(
+                  'Choisissez un exercice (CO, CE, EO ou EE) dans le formulaire à gauche pour consulter, réorganiser ou supprimer ses questions.',
+                  'Pick any CO, CE, EO, or EE exercise on the left to inspect, reorder, or delete its questions.'
+                )}
+              />
+            ) : selectedQExercise.questions.length === 0 ? (
+              <EmptyState
+                icon={FolderKanban}
+                title={t('Aucune question dans cet exercice', 'No questions in this exercise')}
+                description={t(
+                  'Ajoutez la première question via le formulaire à gauche.',
+                  'Add the first question using the form on the left.'
+                )}
+              />
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-[#E2E7F0] bg-white">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-[#E2E7F0] bg-[#F8FAFD] text-xs font-medium text-[#475569]">
+                    <tr>
+                      <th className="px-4 py-3">{t('Ordre', 'Order')}</th>
+                      <th className="px-4 py-3">{t('Question', 'Question')}</th>
+                      <th className="px-4 py-3">{t('Type', 'Type')}</th>
+                      <th className="px-4 py-3 text-right">{t('Actions', 'Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF2F7]">
+                    {[...selectedQExercise.questions]
+                      .sort((a, b) => a.sortOrder - b.sortOrder)
+                      .map((q, idx, arr) => (
+                        <tr key={q.id}>
+                          <td className="px-4 py-3 font-mono text-xs text-[#475569]">
+                            {q.sortOrder}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-[#0B162C]">
+                            <div className="font-medium">{q.prompt}</div>
+                            {q.options.length > 0 ? (
+                              <div className="mt-1 text-[11px] text-[#64748B]">
+                                {q.options.map((o) => `${o.label}: ${o.text}`).join(' · ')}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[11px] text-[#64748B]">
+                            {q.questionType === 'open_ended' ? t('Ouverte', 'Open') : 'QCM'}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {confirmDeleteId === q.id ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleDeleteQuestion(q.id)}
+                                  className="rounded px-2 py-1 text-[11px] font-medium bg-[#B91C1C] text-white cursor-pointer"
+                                >
+                                  {t('Supprimer', 'Delete')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="rounded px-2 py-1 text-[11px] text-[#475569] border border-[#CBD3E1] cursor-pointer"
+                                >
+                                  {t('Annuler', 'Cancel')}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy || idx === 0}
+                                  onClick={() => handleMoveQuestion(q, -1)}
+                                  aria-label={t('Monter', 'Move up')}
+                                  className="text-[#475569] hover:text-[#1D56EB] disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy || idx === arr.length - 1}
+                                  onClick={() => handleMoveQuestion(q, 1)}
+                                  aria-label={t('Descendre', 'Move down')}
+                                  className="text-[#475569] hover:text-[#1D56EB] disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={t('Modifier', 'Edit')}
+                                  onClick={() => {
+                                    setEditingQuestionId(q.id);
+                                    setQPrompt(q.prompt);
+                                    setQInstructions(q.instructions ?? '');
+                                    setQSortOrder(String(q.sortOrder));
+                                    setQPoints(String(q.points ?? 1));
+                                  }}
+                                  className="text-[#475569] hover:text-[#1D56EB] cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={t('Supprimer', 'Delete')}
+                                  onClick={() => setConfirmDeleteId(q.id)}
+                                  className="text-[#475569] hover:text-[#B91C1C] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : tab === 'categories' && categories.length === 0 ? (
             <EmptyState
               icon={FolderKanban}
               title={t('Aucune catégorie chargée', 'No examination categories loaded')}
               description={t(
-                'Les catégories organisent les séries pour CO, CE, EO et EE une fois la connexion établie.',
-                'Categories organize series across CO, CE, EO, and EE once connected.'
+                'Les catégories CO, CE, EO et EE s’affichent depuis exercise_categories.',
+                'Categories CO, CE, EO, and EE load from exercise_categories.'
               )}
             />
-          ) : tab === 'series' && series.length === 0 ? (
+          ) : tab === 'series' && filteredSeries.length === 0 ? (
             <EmptyState
               icon={FolderKanban}
-              title={t('Aucune série chargée', 'No exercise series loaded')}
+              title={t('Aucune série trouvée', 'No exercise series found')}
               description={t(
                 'Les séries créées par les administrateurs apparaîtront ici.',
-                'Administrator-created exercise series stored in the database will appear here.'
+                'Administrator-created exercise series will appear here.'
               )}
             />
-          ) : tab === 'questions' && coCeExercises.length === 0 ? (
+          ) : tab === 'exercises' && filteredExercises.length === 0 ? (
             <EmptyState
               icon={FolderKanban}
-              title={t('Aucun exercice CO ou CE disponible', 'No CO or CE exercise available')}
+              title={t('Aucun exercice trouvé', 'No exercises found')}
               description={t(
-                'Créez d’abord un exercice CO ou CE pour y associer des questions QCM, des audios et des images.',
-                'Create a CO or CE exercise first to attach MCQ questions, audio, and images.'
-              )}
-            />
-          ) : (tab === 'exercises' || tab === 'questions') && exercises.length === 0 ? (
-            <EmptyState
-              icon={FolderKanban}
-              title={t('Aucun exercice importé', 'No exercises imported yet')}
-              description={t(
-                'Aucun exercice n’est intégré par défaut dans cette application. Importez vos contenus depuis ce panneau après connexion.',
-                'No educational exercises are hardcoded in this application. Import exercises through this panel after connecting.'
+                'Aucun exercice n’est intégré par défaut dans cette application.',
+                'No educational exercises are hardcoded in this application.'
               )}
             />
           ) : (
@@ -911,6 +1307,7 @@ export function AdminContentManagerPage() {
                 <thead className="border-b border-[#E2E7F0] bg-[#F8FAFD] text-xs font-medium text-[#475569]">
                   <tr>
                     <th className="px-4 py-3">{t('Épreuve', 'Module')}</th>
+                    <th className="px-4 py-3">{t('Ordre', 'Order')}</th>
                     <th className="px-4 py-3">{t('Titre', 'Title')}</th>
                     <th className="px-4 py-3">{t('Statut', 'Status')}</th>
                     {tab === 'series' || tab === 'exercises' ? (
@@ -920,16 +1317,21 @@ export function AdminContentManagerPage() {
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F7]">
                   {(tab === 'series'
-                    ? series
+                    ? filteredSeries
                     : tab === 'categories'
                       ? categories
-                      : tab === 'questions'
-                        ? coCeExercises
-                        : exercises
+                      : filteredExercises
                   ).map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3 font-mono text-xs text-[#475569]">
                         {row.moduleCode}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-[#64748B]">
+                        {'displayOrder' in row
+                          ? row.displayOrder ?? 1
+                          : 'sortOrder' in row
+                            ? row.sortOrder
+                            : 1}
                       </td>
                       <td className="px-4 py-3 font-medium text-[#0B162C]">
                         {'title' in row ? row.title : row.name}
@@ -976,6 +1378,43 @@ export function AdminContentManagerPage() {
                             </div>
                           ) : (
                             <div className="inline-flex items-center gap-2">
+                              {tab === 'exercises' ? (
+                                <button
+                                  type="button"
+                                  aria-label={t('Prévisualiser', 'Preview')}
+                                  title={t('Prévisualiser', 'Preview')}
+                                  onClick={() => setPreviewExerciseId(row.id)}
+                                  className="text-[#475569] hover:text-[#1D56EB] cursor-pointer"
+                                >
+                                  <Eye className="w-4 h-4" aria-hidden="true" />
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                aria-label={
+                                  'status' in row && row.status === 'published'
+                                    ? t('Dépublier', 'Unpublish')
+                                    : t('Publier', 'Publish')
+                                }
+                                title={
+                                  'status' in row && row.status === 'published'
+                                    ? t('Dépublier', 'Unpublish')
+                                    : t('Publier', 'Publish')
+                                }
+                                onClick={() =>
+                                  tab === 'series'
+                                    ? handleToggleSeriesPublish(row as ExerciseSeries)
+                                    : handleToggleExercisePublish(row as Exercise)
+                                }
+                                className="text-[#475569] hover:text-[#16A34A] cursor-pointer"
+                              >
+                                {'status' in row && row.status === 'published' ? (
+                                  <EyeOff className="w-4 h-4" aria-hidden="true" />
+                                ) : (
+                                  <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                                )}
+                              </button>
                               <button
                                 type="button"
                                 aria-label={t('Modifier', 'Edit')}
@@ -987,27 +1426,28 @@ export function AdminContentManagerPage() {
                                     setSeriesCategoryId(s.categoryId ?? '');
                                     setSeriesTitle(s.title);
                                     setSeriesDescription(s.description ?? '');
+                                    setSeriesDisplayOrder(String(s.displayOrder ?? 1));
                                     setSeriesStatus(s.status);
                                   } else {
                                     const ex = row as Exercise;
                                     setEditingExerciseId(ex.id);
                                     setModuleCode(ex.moduleCode);
                                     setExerciseSeriesId(ex.seriesId ?? '');
-                                    setTaskNumber(ex.taskNumber ? (String(ex.taskNumber) as '1' | '2' | '3') : 'none');
+                                    setTaskNumber(
+                                      ex.taskNumber ? (String(ex.taskNumber) as '1' | '2' | '3') : 'none'
+                                    );
                                     setTitle(ex.title);
                                     setInstructions(ex.instructions);
-                                    setMethodology(ex.methodology ?? '');
-                                    setModelResponse(ex.modelResponse ?? '');
-                                    setDurationSeconds(ex.durationSeconds !== null ? String(ex.durationSeconds) : '');
-                                    setPreparationSeconds(
-                                      ex.preparationSeconds !== null ? String(ex.preparationSeconds) : ''
+                                    setDescription(ex.methodology ?? '');
+                                    setExerciseDisplayOrder(String(ex.displayOrder ?? 1));
+                                    setDurationSeconds(
+                                      ex.durationSeconds !== null ? String(ex.durationSeconds) : ''
                                     );
-                                    setMinWords(ex.minWords !== null ? String(ex.minWords) : '');
-                                    setMaxWords(ex.maxWords !== null ? String(ex.maxWords) : '');
-                                    setAudioUrl(ex.audioUrl ?? '');
-                                    setImageUrl(ex.imageUrl ?? '');
-                                    setDocumentUrl(ex.documentUrl ?? '');
-                                    setVideoUrl(ex.videoUrl ?? '');
+                                    setPreparationSeconds(
+                                      ex.preparationSeconds !== null
+                                        ? String(ex.preparationSeconds)
+                                        : ''
+                                    );
                                     setStatus(ex.status);
                                   }
                                 }}

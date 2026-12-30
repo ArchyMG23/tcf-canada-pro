@@ -19,6 +19,7 @@ import { ModuleLibraryView } from './ModuleLibraryShell';
 import { EO_TASK_TIMING_DEFAULTS, MODULE_REFERENCE_SPECS } from '../../config/constants';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { useSignedMediaMap, useSignedMediaUrl } from '../../hooks/useSignedMediaUrl';
 import { listExercises, listExerciseSeries } from '../../services/supabase/database';
 import { uploadOralRecording } from '../../services/supabase/storage';
 import {
@@ -59,6 +60,8 @@ export function ExpressionOralePage() {
   const [saveStatus, setSaveStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [evalNotice, setEvalNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [promptImageError, setPromptImageError] = useState(false);
+  const [examinerAudioError, setExaminerAudioError] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -69,7 +72,7 @@ export function ExpressionOralePage() {
     if (!isConfigured) return;
     setLibraryLoading(true);
     setLibraryError(null);
-    const [sRes, eRes] = await Promise.all([listExerciseSeries('EO'), listExercises('EO', true)]);
+    const [sRes, eRes] = await Promise.all([listExerciseSeries('EO', true), listExercises('EO', true)]);
     if (sRes.error) setSeries([]);
     else if (sRes.data) setSeries(sRes.data);
     if (eRes.error) setExercises([]);
@@ -84,7 +87,7 @@ export function ExpressionOralePage() {
     let mounted = true;
     setLibraryLoading(true);
     setLibraryError(null);
-    Promise.all([listExerciseSeries('EO'), listExercises('EO', true)]).then(([sRes, eRes]) => {
+    Promise.all([listExerciseSeries('EO', true), listExercises('EO', true)]).then(([sRes, eRes]) => {
       if (!mounted) return;
       if (sRes.error) setSeries([]);
       else if (sRes.data) setSeries(sRes.data);
@@ -110,7 +113,8 @@ export function ExpressionOralePage() {
   }, [recordedUrl]);
 
   const savedTaskCount = ([1, 2, 3] as const).filter((n) => Boolean(savedPaths[n])).length;
-  const answeredCount = savedTaskCount + (recordedBlob && !savedPaths[selectedTask] ? 1 : 0);
+  const hasUnsavedRecording = Boolean(recordedBlob && !savedPaths[selectedTask]);
+  const isLocked = sessionStatus === 'submitted' || sessionStatus === 'evaluated';
 
   const correctionGate = canUnlockCorrection({
     sessionStatus,
@@ -162,13 +166,13 @@ export function ExpressionOralePage() {
 
   async function handleSubmitSession() {
     if (!sessionId) return;
-    if (savedTaskCount === 0 && !recordedBlob) {
+    if (savedTaskCount === 0) {
       setConfirmSubmit(false);
       setSaveStatus({
         type: 'err',
         text: t(
-          'Impossible de soumettre une session vide. Enregistrez et sauvegardez au moins une réponse orale.',
-          'Cannot submit an empty session. Record and save at least one oral response.'
+          'Impossible de soumettre sans enregistrement sauvegardé. Cliquez d’abord sur « Sauvegarder mon enregistrement ».',
+          'Cannot submit without a saved recording. Click Save Recording Privately first.'
         ),
       });
       return;
@@ -214,6 +218,7 @@ export function ExpressionOralePage() {
   }
 
   async function startRecording() {
+    if (isLocked) return;
     setMicError(null);
     setSaveStatus(null);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -277,6 +282,7 @@ export function ExpressionOralePage() {
   }
 
   function clearRecording() {
+    if (isLocked) return;
     if (recordedUrl) URL.revokeObjectURL(recordedUrl);
     setRecordedBlob(null);
     setRecordedUrl(null);
@@ -285,6 +291,7 @@ export function ExpressionOralePage() {
   }
 
   async function handleSaveRecording() {
+    if (isLocked) return;
     setSaveStatus(null);
     if (!recordedBlob) return;
     if (!user || !isConfigured) {
@@ -390,6 +397,21 @@ export function ExpressionOralePage() {
   const progressPct = Math.round((savedTaskCount / 3) * 100);
   const referenceResources = activeExercise?.resources ?? [];
   const isExamMode = view === 'exam';
+  const signedPromptImage = useSignedMediaUrl(activeExercise?.imageUrl);
+  const signedExaminerAudio = useSignedMediaUrl(activeExercise?.audioUrl);
+  const resourcePaths = [
+    ...(activeExercise?.documentUrl ? [activeExercise.documentUrl] : []),
+    ...referenceResources.map((r) => r.url),
+  ];
+  const signedResources = useSignedMediaMap(resourcePaths);
+
+  useEffect(() => {
+    setPromptImageError(false);
+  }, [activeExercise?.imageUrl, signedPromptImage.url]);
+
+  useEffect(() => {
+    setExaminerAudioError(false);
+  }, [activeExercise?.audioUrl, signedExaminerAudio.url]);
 
   return (
     <AppShell
@@ -502,8 +524,8 @@ export function ExpressionOralePage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs text-[#334155]">
                     {t(
-                      `Confirmer la soumission (${answeredCount} tâche(s)) ?`,
-                      `Confirm submission (${answeredCount} task(s))?`
+                      `Confirmer la soumission (${savedTaskCount} tâche(s) sauvegardée(s)) ?${hasUnsavedRecording ? ' Attention : votre dernier enregistrement n’est pas encore sauvegardé.' : ''}`,
+                      `Confirm submission (${savedTaskCount} saved task(s))?${hasUnsavedRecording ? ' Warning: your latest recording is not saved yet.' : ''}`
                     )}
                   </span>
                   <button
@@ -588,13 +610,13 @@ export function ExpressionOralePage() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <ExamTimer
-                key={`eo-prep-${selectedTask}-${taskPrepSeconds}`}
+                key={`eo-prep-${activeExercise?.id ?? 'empty'}-${selectedTask}-${taskPrepSeconds}`}
                 label={t('Temps de préparation', 'Preparation Timer')}
                 initialSeconds={taskPrepSeconds}
                 compact
               />
               <ExamTimer
-                key={`eo-resp-${selectedTask}-${taskResponseSeconds}`}
+                key={`eo-resp-${activeExercise?.id ?? 'empty'}-${selectedTask}-${taskResponseSeconds}`}
                 label={t('Temps de parole', 'Response Timer')}
                 initialSeconds={taskResponseSeconds}
                 compact
@@ -685,49 +707,129 @@ export function ExpressionOralePage() {
                         )}
                     </p>
                     {activeExercise?.imageUrl ? (
-                      <img
-                        src={activeExercise.imageUrl}
-                        alt={t('Support visuel de la tâche', 'Task visual prompt')}
-                        className="mt-4 max-h-56 w-full rounded-lg border border-[#1A3056] object-contain bg-[#0F1E3A]"
-                      />
+                      signedPromptImage.loading ? (
+                        <div className="mt-4 rounded-lg border border-[#1A3056] bg-[#0F1E3A] p-4 text-xs text-slate-300">
+                          {t('Chargement sécurisé du visuel...', 'Loading visual securely...')}
+                        </div>
+                      ) : signedPromptImage.error || promptImageError || !signedPromptImage.url ? (
+                        <div
+                          role="alert"
+                          className="mt-4 flex items-start gap-2 rounded-lg border border-[#7F1D1D] bg-[#450A0A]/60 px-3.5 py-2.5 text-xs text-[#FECACA]"
+                        >
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>
+                            {signedPromptImage.error ||
+                              t(
+                                'Impossible de charger le support visuel de cette tâche.',
+                                'Unable to load the visual prompt for this task.'
+                              )}
+                          </span>
+                        </div>
+                      ) : (
+                        <img
+                          src={signedPromptImage.url}
+                          alt={t('Support visuel de la tâche', 'Task visual prompt')}
+                          onError={() => setPromptImageError(true)}
+                          className="mt-4 max-h-56 w-full rounded-lg border border-[#1A3056] object-contain bg-[#0F1E3A]"
+                        />
+                      )
                     ) : null}
                   </div>
                 ) : examinerTab === 'resources' ? (
                   <div className="mt-4 space-y-3">
                     {activeExercise?.documentUrl ? (
-                      <a
-                        href={activeExercise.documentUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-100 hover:border-[#3B82F6]"
-                      >
-                        <span className="inline-flex items-center gap-2 truncate">
-                          <FileText className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
-                          <span className="truncate">
-                            {t('Document principal associé', 'Primary attached document')}
-                          </span>
-                        </span>
-                        <ExternalLink className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" aria-hidden="true" />
-                      </a>
+                      (() => {
+                        const docState = signedResources[activeExercise.documentUrl];
+                        if (docState?.loading || !docState) {
+                          return (
+                            <div className="rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-300">
+                              {t(
+                                'Génération du lien sécurisé du document...',
+                                'Generating secure document link...'
+                              )}
+                            </div>
+                          );
+                        }
+                        if (docState.error || !docState.url) {
+                          return (
+                            <div
+                              role="alert"
+                              className="flex items-start gap-2 rounded-lg border border-[#7F1D1D] bg-[#450A0A]/60 px-3.5 py-2.5 text-xs text-[#FECACA]"
+                            >
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                              <span>
+                                {docState.error ||
+                                  t(
+                                    'Document principal inaccessible.',
+                                    'Primary document unavailable.'
+                                  )}
+                              </span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <a
+                            href={docState.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-100 hover:border-[#3B82F6]"
+                          >
+                            <span className="inline-flex items-center gap-2 truncate">
+                              <FileText className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
+                              <span className="truncate">
+                                {t('Document principal associé', 'Primary attached document')}
+                              </span>
+                            </span>
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0 text-[#93C5FD]" aria-hidden="true" />
+                          </a>
+                        );
+                      })()
                     ) : null}
 
-                    {referenceResources.map((res, idx) => (
-                      <a
-                        key={`${res.url}-${idx}`}
-                        href={res.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-100 hover:border-[#3B82F6]"
-                      >
-                        <span className="inline-flex items-center gap-2 truncate">
-                          <FileText className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
-                          <span className="truncate">{res.label}</span>
-                        </span>
-                        <span className="font-mono text-[10px] uppercase text-slate-400">
-                          {res.type}
-                        </span>
-                      </a>
-                    ))}
+                    {referenceResources.map((res, idx) => {
+                      const resState = signedResources[res.url];
+                      if (resState?.loading || !resState) {
+                        return (
+                          <div
+                            key={`${res.url}-${idx}`}
+                            className="rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-300"
+                          >
+                            {res.label} — {t('signature en cours...', 'signing...')}
+                          </div>
+                        );
+                      }
+                      if (resState.error || !resState.url) {
+                        return (
+                          <div
+                            key={`${res.url}-${idx}`}
+                            role="alert"
+                            className="flex items-start gap-2 rounded-lg border border-[#7F1D1D] bg-[#450A0A]/60 px-3.5 py-2.5 text-xs text-[#FECACA]"
+                          >
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              {res.label} : {resState.error || t('média inaccessible.', 'media unavailable.')}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <a
+                          key={`${res.url}-${idx}`}
+                          href={resState.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-[#243B67] bg-[#132344] px-3.5 py-2.5 text-xs text-slate-100 hover:border-[#3B82F6]"
+                        >
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <FileText className="w-4 h-4 text-[#93C5FD] shrink-0" aria-hidden="true" />
+                            <span className="truncate">{res.label}</span>
+                          </span>
+                          <span className="font-mono text-[10px] uppercase text-slate-400">
+                            {res.type}
+                          </span>
+                        </a>
+                      );
+                    })}
 
                     {!activeExercise?.documentUrl && referenceResources.length === 0 ? (
                       <p className="text-xs text-slate-300 leading-relaxed">
@@ -778,7 +880,32 @@ export function ExpressionOralePage() {
                   <div className="text-xs text-slate-400 mb-2">
                     {t('Audio de l’examinateur', 'Examiner audio prompt')}
                   </div>
-                  <audio controls src={activeExercise.audioUrl} className="w-full" />
+                  {signedExaminerAudio.loading ? (
+                    <p className="text-xs text-slate-300">
+                      {t('Génération du lien audio sécurisé...', 'Generating secure audio link...')}
+                    </p>
+                  ) : signedExaminerAudio.error || examinerAudioError || !signedExaminerAudio.url ? (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-lg border border-[#7F1D1D] bg-[#450A0A]/60 px-3.5 py-2.5 text-xs text-[#FECACA]"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        {signedExaminerAudio.error ||
+                          t(
+                            'Impossible de lire l’audio de l’examinateur.',
+                            'Unable to play examiner audio.'
+                          )}
+                      </span>
+                    </div>
+                  ) : (
+                    <audio
+                      controls
+                      src={signedExaminerAudio.url}
+                      onError={() => setExaminerAudioError(true)}
+                      className="w-full"
+                    />
+                  )}
                 </div>
               ) : null}
             </div>
@@ -811,12 +938,25 @@ export function ExpressionOralePage() {
                   </div>
                 ) : null}
 
+                {isLocked ? (
+                  <div className="mt-4 flex items-center gap-2 rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3 py-2 text-xs text-[#475569]">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'Session soumise : l’enregistrement et l’envoi sont verrouillés.',
+                        'Session submitted: recording and uploading are locked.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
                 <div className="mt-5 flex flex-wrap items-center gap-3">
                   {!isRecording ? (
                     <button
                       type="button"
+                      disabled={isLocked}
                       onClick={startRecording}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#1D56EB] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1746C4] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#1D56EB] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1746C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       <Mic className="w-4 h-4" aria-hidden="true" />
                       <span>{t('Démarrer l’enregistrement', 'Start Recording')}</span>
@@ -835,8 +975,9 @@ export function ExpressionOralePage() {
                   {recordedUrl ? (
                     <button
                       type="button"
+                      disabled={isLocked}
                       onClick={clearRecording}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD3E1] px-4 py-2.5 text-sm font-medium text-[#475569] hover:bg-[#F4F6FA] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD3E1] px-4 py-2.5 text-sm font-medium text-[#475569] hover:bg-[#F4F6FA] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" aria-hidden="true" />
                       <span>{t('Supprimer / Reprendre', 'Discard / Retake')}</span>
@@ -895,9 +1036,9 @@ export function ExpressionOralePage() {
 
                 <button
                   type="button"
-                  disabled={!recordedBlob || saving}
+                  disabled={!recordedBlob || saving || isLocked}
                   onClick={handleSaveRecording}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#CBD3E1] bg-white px-4 py-2.5 text-sm font-medium text-[#0B162C] hover:bg-[#F4F6FA] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#CBD3E1] bg-white px-4 py-2.5 text-sm font-medium text-[#0B162C] hover:bg-[#F4F6FA] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <Upload className="w-4 h-4" aria-hidden="true" />
                   <span>

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Laptop, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { EmptyState } from '../../components/shared/EmptyState';
+import { ErrorState } from '../../components/shared/ErrorState';
 import { StatusText } from '../../components/shared/StatusText';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -15,13 +16,12 @@ export function ProfileDevicesPage() {
   const { lang, t } = useLanguage();
   const [fullName, setFullName] = useState(profile?.fullName || '');
   const [phone, setPhone] = useState(profile?.phone || '');
-  const [targetNclc, setTargetNclc] = useState<string>(
-    profile?.targetNclc ? String(profile.targetNclc) : ''
-  );
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [devices, setDevices] = useState<RegisteredDevice[]>([]);
+  const [devicesLoading, setDevicesLoading] = useState(false);
+  const [devicesError, setDevicesError] = useState<string | null>(null);
   const [deviceFeedback, setDeviceFeedback] = useState<string | null>(null);
   const [registeringDevice, setRegisteringDevice] = useState(false);
 
@@ -30,20 +30,36 @@ export function ProfileDevicesPage() {
   useEffect(() => {
     setFullName(profile?.fullName || '');
     setPhone(profile?.phone || '');
-    setTargetNclc(profile?.targetNclc ? String(profile.targetNclc) : '');
   }, [profile]);
+
+  async function loadDevices() {
+    if (!isConfigured || !user) return;
+    setDevicesLoading(true);
+    setDevicesError(null);
+    const res = await listRegisteredDevices(user.id);
+    if (res.error) {
+      setDevices([]);
+      setDevicesError(res.error);
+    } else {
+      setDevices(res.data ?? []);
+    }
+    setDevicesLoading(false);
+  }
 
   useEffect(() => {
     if (!isConfigured || !user) return;
     let mounted = true;
+    setDevicesLoading(true);
+    setDevicesError(null);
     listRegisteredDevices(user.id).then((res) => {
       if (!mounted) return;
       if (res.error) {
-        setDeviceFeedback(res.error);
+        setDevicesError(res.error);
         setDevices([]);
-      } else if (res.data) {
-        setDevices(res.data);
+      } else {
+        setDevices(res.data ?? []);
       }
+      setDevicesLoading(false);
     });
     return () => {
       mounted = false;
@@ -65,11 +81,9 @@ export function ProfileDevicesPage() {
     }
 
     setSaving(true);
-    const parsedNclc = targetNclc ? Number(targetNclc) : null;
     const res = await updateCandidateProfile(user.id, {
       fullName,
       phone,
-      targetNclc: parsedNclc && Number.isFinite(parsedNclc) ? parsedNclc : null,
     });
     setSaving(false);
 
@@ -169,22 +183,30 @@ export function ProfileDevicesPage() {
               </div>
 
               <div>
-                <label htmlFor="prof-nclc" className="block text-sm font-medium text-[#1E293B]">
-                  {t('Niveau NCLC visé', 'Target NCLC level')}
-                </label>
-                <select
-                  id="prof-nclc"
-                  value={targetNclc}
-                  onChange={(e) => setTargetNclc(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-[#CBD3E1] bg-white px-3.5 py-2.5 text-sm text-[#0B162C] focus:border-[#2563EB] focus:outline-none"
-                >
-                  <option value="">{t('Non défini', 'Not specified')}</option>
-                  {[4, 5, 6, 7, 8, 9, 10].map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      NCLC {lvl}
-                    </option>
-                  ))}
-                </select>
+                <div className="block text-sm font-medium text-[#1E293B]">
+                  {t('Statut du compte', 'Account status')}
+                </div>
+                <div className="mt-1.5 flex h-[42px] items-center rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3.5">
+                  <StatusText
+                    tone={
+                      profile?.accountStatus === 'active'
+                        ? 'success'
+                        : profile?.accountStatus === 'suspended' ||
+                            profile?.accountStatus === 'restricted'
+                          ? 'warning'
+                          : 'neutral'
+                    }
+                    label={
+                      profile?.accountStatus === 'active'
+                        ? t('Actif', 'Active')
+                        : profile?.accountStatus === 'suspended'
+                          ? t('Suspendu', 'Suspended')
+                          : profile?.accountStatus === 'restricted'
+                            ? t('Restreint', 'Restricted')
+                            : profile?.accountStatus || t('Non chargé', 'Not loaded')
+                    }
+                  />
+                </div>
               </div>
             </div>
 
@@ -253,7 +275,19 @@ export function ProfileDevicesPage() {
             ) : null}
 
             <div className="mt-5">
-              {devices.length === 0 ? (
+              {devicesLoading ? (
+                <div className="h-32 animate-pulse rounded-xl bg-[#E8ECF3]" />
+              ) : devicesError ? (
+                <ErrorState
+                  title={t(
+                    'Impossible de charger vos appareils',
+                    'Unable to load your registered devices'
+                  )}
+                  message={devicesError}
+                  onRetry={loadDevices}
+                  retrying={devicesLoading}
+                />
+              ) : devices.length === 0 ? (
                 <EmptyState
                   icon={Laptop}
                   title={t('Aucun appareil chargé', 'No registered devices loaded')}

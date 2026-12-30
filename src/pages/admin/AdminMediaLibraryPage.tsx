@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import {
   FileUp,
   FolderLock,
@@ -9,9 +9,12 @@ import {
   AlertCircle,
   CheckCircle2,
   Play,
+  Download,
+  RefreshCw,
 } from 'lucide-react';
 import { AppShell } from '../../components/layout/AppShell';
 import { EmptyState } from '../../components/shared/EmptyState';
+import { ErrorState } from '../../components/shared/ErrorState';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -32,6 +35,8 @@ export function AdminMediaLibraryPage() {
   const [files, setFiles] = useState<
     Array<{ name: string; path: string; sizeBytes: number; createdAt: string }>
   >([]);
+  const [loading, setLoading] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [signedPreview, setSignedPreview] = useState<{ path: string; url: string } | null>(null);
@@ -89,22 +94,23 @@ export function AdminMediaLibraryPage() {
 
   const selectedMeta = bucketOptions.find((b) => b.bucket === activeBucket)!;
 
-  useEffect(() => {
+  const loadFiles = useCallback(async () => {
     if (!isConfigured || !isAdmin) return;
-    let mounted = true;
-    listPrivateBucketFiles(activeBucket, folder.trim()).then((res) => {
-      if (!mounted) return;
-      if (res.error) {
-        setFiles([]);
-        setFeedback({ type: 'err', text: res.error });
-      } else {
-        setFiles(res.data ?? []);
-      }
-    });
-    return () => {
-      mounted = false;
-    };
+    setLoading(true);
+    setListError(null);
+    const res = await listPrivateBucketFiles(activeBucket, folder.trim());
+    if (res.error) {
+      setFiles([]);
+      setListError(res.error);
+    } else {
+      setFiles(res.data ?? []);
+    }
+    setLoading(false);
   }, [isConfigured, isAdmin, activeBucket, folder]);
+
+  useEffect(() => {
+    loadFiles();
+  }, [loadFiles]);
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -133,8 +139,7 @@ export function AdminMediaLibraryPage() {
       ),
     });
 
-    const refreshed = await listPrivateBucketFiles(activeBucket, folder.trim());
-    if (refreshed.data) setFiles(refreshed.data);
+    await loadFiles();
   }
 
   async function handleGenerateSignedPreview(objectPath: string) {
@@ -155,6 +160,17 @@ export function AdminMediaLibraryPage() {
       variant="admin"
       breadcrumb={t('Console d’administration / Stockage privé', 'Administration Console / Private Storage')}
       sectionTitle={t('Médiathèque privée', 'Media Library')}
+      action={
+        <button
+          type="button"
+          onClick={loadFiles}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD3E1] bg-white px-3 py-1.5 text-xs font-medium text-[#0B162C] hover:bg-[#F4F6FA] disabled:opacity-50 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>{t('Actualiser', 'Refresh')}</span>
+        </button>
+      }
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {bucketOptions.map((item) => {
@@ -202,8 +218,8 @@ export function AdminMediaLibraryPage() {
             </h2>
             <p className="mt-1 text-xs text-[#64748B]">
               {t(
-                'Les règles de confidentialité restent actives. La consultation utilise des liens signés temporaires.',
-                'Private bucket policies remain enforced. Reads use temporary signed URLs.'
+                'Les quatre buckets restent strictement privés. Les aperçus et téléchargements utilisent des URL signées temporaires (10 min). Aucune suppression n’est exposée ici.',
+                'All four buckets remain strictly private. Previews and downloads use temporary signed URLs (10 min). No destructive delete is exposed here.'
               )}
             </p>
           </div>
@@ -264,24 +280,46 @@ export function AdminMediaLibraryPage() {
         ) : null}
 
         {signedPreview ? (
-          <div className="rounded-lg border border-[#CBD3E1] bg-[#F8FAFD] p-4 space-y-2">
-            <div className="font-mono text-xs text-[#334155]">
+          <div className="rounded-lg border border-[#CBD3E1] bg-[#F8FAFD] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="font-mono text-xs text-[#334155] truncate">
               {t('Lien temporaire (10 min) : ', 'Temporary signed URL (10 min): ')}
               {signedPreview.path}
             </div>
-            <a
-              href={signedPreview.url}
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs font-medium text-[#2563EB] hover:underline"
-            >
-              {t('Ouvrir l’aperçu sécurisé du fichier', 'Open signed file preview')}
-            </a>
+            <div className="flex items-center gap-3 shrink-0">
+              <a
+                href={signedPreview.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs font-medium text-[#2563EB] hover:underline"
+              >
+                {t('Aperçu sécurisé', 'Open preview')}
+              </a>
+              <a
+                href={signedPreview.url}
+                download
+                className="inline-flex items-center gap-1 rounded-md border border-[#CBD3E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0B162C] hover:bg-[#F4F6FA]"
+              >
+                <Download className="w-3 h-3" aria-hidden="true" />
+                <span>{t('Télécharger', 'Download')}</span>
+              </a>
+            </div>
           </div>
         ) : null}
       </section>
 
-      {files.length === 0 ? (
+      {loading ? (
+        <div className="h-40 animate-pulse rounded-xl bg-[#E8ECF3]" />
+      ) : listError ? (
+        <ErrorState
+          title={t(
+            `Impossible de lister les fichiers de ${selectedMeta.label}`,
+            `Unable to list files in ${selectedMeta.label}`
+          )}
+          message={listError}
+          onRetry={loadFiles}
+          retrying={loading}
+        />
+      ) : files.length === 0 ? (
         <EmptyState
           icon={FileUp}
           title={t(

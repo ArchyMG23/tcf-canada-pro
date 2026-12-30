@@ -1,9 +1,12 @@
 import { getSupabaseClient, PENDING_SUPABASE_MESSAGE } from './client';
 import { translateSupabaseError } from './errors';
 import type {
+  AdminActivityLog,
   CandidateSubscription,
   ContentStatus,
   Correction,
+  CorrectionItemRecord,
+  CorrectionMediaItem,
   ExamCategory,
   ExamResult,
   ExamSession,
@@ -11,6 +14,7 @@ import type {
   ExerciseQuestion,
   ExerciseSeries,
   OralRecordingRecord,
+  PaymentTransaction,
   RegisteredDevice,
   ServiceResult,
   SubscriptionPlanCode,
@@ -185,7 +189,8 @@ export async function listExamCategories(): Promise<ServiceResult<ExamCategory[]
 }
 
 export async function listExerciseSeries(
-  moduleCode?: TcfModuleCode
+  moduleCode?: TcfModuleCode,
+  publishedOnly = false
 ): Promise<ServiceResult<ExerciseSeries[]>> {
   const client = getSupabaseClient();
   if (!client) {
@@ -205,6 +210,9 @@ export async function listExerciseSeries(
     if (!categoryId) return { data: [], error: null };
     query = query.eq('category_id', categoryId);
   }
+  if (publishedOnly) {
+    query = query.eq('status', 'published');
+  }
 
   const { data, error } = await query;
   if (error) return { data: null, error: translateSupabaseError(error.message) };
@@ -217,6 +225,7 @@ export async function listExerciseSeries(
       title: String(row.title),
       description: row.description ? String(row.description) : null,
       status: row.status as ContentStatus,
+      displayOrder: typeof row.display_order === 'number' ? row.display_order : 1,
       exerciseCount: typeof row.total_questions === 'number' ? row.total_questions : 0,
       updatedAt: String(row.updated_at || ''),
     })),
@@ -362,6 +371,8 @@ export async function listExercises(
         exerciseId: eid,
         sortOrder: Number(q.display_order || 1),
         prompt: String(q.question_text || ''),
+        questionType: q.question_type ? String(q.question_type) : 'multiple_choice',
+        instructions: q.instructions ? String(q.instructions) : null,
         options: optionsByQuestion.get(qid) ?? [],
         audioUrl: qMedia.find((m) => m.media_type === 'audio')?.storage_path ?? null,
         imageUrl: qMedia.find((m) => m.media_type === 'image')?.storage_path ?? null,
@@ -393,6 +404,7 @@ export async function listExercises(
         title: String(row.title),
         instructions: String(row.instructions || row.description || ''),
         status: row.status as ContentStatus,
+        displayOrder: typeof row.display_order === 'number' ? row.display_order : 1,
         durationSeconds:
           firstSection?.response_time_seconds ??
           (typeof row.duration_minutes === 'number' ? row.duration_minutes * 60 : null),
@@ -432,18 +444,132 @@ export async function listCorrections(): Promise<ServiceResult<Correction[]>> {
     .order('updated_at', { ascending: false });
   if (error) return { data: null, error: translateSupabaseError(error.message) };
 
+  const rows = data ?? [];
+  const mediaByCorrection = new Map<string, CorrectionMediaItem[]>();
+
+  if (rows.length > 0) {
+    const corrIds = rows.map((r) => String(r.id));
+    const mediaRes = await client
+      .from('correction_media')
+      .select('id, correction_id, file_name, storage_path, media_type, display_order')
+      .in('correction_id', corrIds)
+      .order('display_order', { ascending: true });
+
+    if (mediaRes.error) {
+      return { data: null, error: translateSupabaseError(mediaRes.error.message) };
+    }
+    for (const m of mediaRes.data ?? []) {
+      const cid = String(m.correction_id);
+      const list = mediaByCorrection.get(cid) ?? [];
+      list.push({
+        id: String(m.id),
+        fileName: String(m.file_name || 'media'),
+        storagePath: String(m.storage_path),
+        mediaType: String(m.media_type || 'document'),
+      });
+      mediaByCorrection.set(cid, list);
+    }
+  }
+
+  return {
+    data: rows.map((row) => {
+      const id = String(row.id);
+      const files = mediaByCorrection.get(id) ?? [];
+      return {
+        id,
+        exerciseId: String(row.exercise_id),
+        title: String(row.title),
+        body: String(row.general_explanation || ''),
+        modelResponse: null,
+        answerKey: null,
+        status: row.status as ContentStatus,
+        correctionType: row.correction_type ? String(row.correction_type) : undefined,
+        mediaPath: files[0]?.storagePath ?? null,
+        mediaFiles: files,
+        updatedAt: String(row.updated_at || ''),
+      };
+    }),
+    error: null,
+  };
+}
+
+export async function listCorrectionItems(
+  correctionId: string
+): Promise<ServiceResult<CorrectionItemRecord[]>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: [], error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { data, error } = await client
+    .from('correction_items')
+    .select('id, correction_id, exercise_id, question_id, correct_answer, explanation, points, display_order')
+    .eq('correction_id', correctionId)
+    .order('display_order', { ascending: true });
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+
   return {
     data: (data ?? []).map((row) => ({
       id: String(row.id),
+      correctionId: String(row.correction_id),
       exerciseId: String(row.exercise_id),
-      title: String(row.title),
-      body: String(row.general_explanation || ''),
-      modelResponse: null,
-      answerKey: null,
-      updatedAt: String(row.updated_at || ''),
+      questionId: String(row.question_id),
+      correctAnswer: row.correct_answer ? String(row.correct_answer) : null,
+      explanation: row.explanation ? String(row.explanation) : null,
+      points: typeof row.points === 'number' ? row.points : row.points ? Number(row.points) : null,
+      displayOrder: Number(row.display_order || 1),
     })),
     error: null,
   };
+}
+
+export async function saveCorrectionItem(payload: {
+  id?: string;
+  correctionId: string;
+  exerciseId: string;
+  questionId: string;
+  correctAnswer?: string | null;
+  explanation?: string | null;
+  points?: number | null;
+  displayOrder: number;
+}): Promise<ServiceResult<{ id: string }>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const rowPayload = {
+    correction_id: payload.correctionId,
+    exercise_id: payload.exerciseId,
+    question_id: payload.questionId,
+    correct_answer: payload.correctAnswer?.trim() || null,
+    explanation: payload.explanation?.trim() || null,
+    points: payload.points ?? null,
+    display_order: payload.displayOrder,
+  };
+  if (payload.id) {
+    const { error } = await client
+      .from('correction_items')
+      .update(rowPayload)
+      .eq('id', payload.id);
+    if (error) return { data: null, error: translateSupabaseError(error.message) };
+    return { data: { id: payload.id }, error: null };
+  }
+  const { data, error } = await client
+    .from('correction_items')
+    .insert(rowPayload)
+    .select('id')
+    .single();
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+  return { data: { id: String(data.id) }, error: null };
+}
+
+export async function deleteCorrectionItem(itemId: string): Promise<ServiceResult<boolean>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { error } = await client.from('correction_items').delete().eq('id', itemId);
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+  return { data: true, error: null };
 }
 
 export async function listRegisteredDevices(
@@ -488,9 +614,9 @@ export async function listCandidateSubscriptions(
   if (plansRes.error) {
     return { data: null, error: plansRes.error };
   }
-  const planSlugById = new Map<string, string>();
+  const planSlugById = new Map<string, { slug: string; name: string }>();
   for (const p of plansRes.data ?? []) {
-    planSlugById.set(p.id, p.slug || p.name);
+    planSlugById.set(p.id, { slug: p.slug || p.name, name: p.name });
   }
 
   let query = client
@@ -503,15 +629,90 @@ export async function listCandidateSubscriptions(
   if (error) return { data: null, error: translateSupabaseError(error.message) };
 
   return {
+    data: (data ?? []).map((row) => {
+      const planMeta = planSlugById.get(String(row.plan_id));
+      return {
+        id: String(row.id),
+        userId: String(row.user_id),
+        planCode: normalizePlanCode(planMeta?.slug),
+        planName: planMeta?.name,
+        status: row.status as CandidateSubscription['status'],
+        startedAt: row.starts_at ? String(row.starts_at) : null,
+        expiresAt: row.expires_at ? String(row.expires_at) : null,
+        paymentReference: row.payment_id ? String(row.payment_id) : null,
+        serverVerifiedAt: row.updated_at ? String(row.updated_at) : null,
+      };
+    }),
+    error: null,
+  };
+}
+
+/**
+ * UI display safeguard: treats a subscription as currently active only when its
+ * server status is 'active' AND expires_at is either absent or in the future.
+ * Real entitlement expiration must still be enforced server-side in Supabase SQL/RLS.
+ */
+export function isSubscriptionCurrentlyActive(sub: CandidateSubscription): boolean {
+  if (sub.status !== 'active') return false;
+  if (!sub.expiresAt) return true;
+  const expiresMs = new Date(sub.expiresAt).getTime();
+  return Number.isFinite(expiresMs) && expiresMs > Date.now();
+}
+
+export async function listPaymentTransactions(): Promise<ServiceResult<PaymentTransaction[]>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: [], error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { data, error } = await client
+    .from('payment_transactions')
+    .select(
+      'id, user_id, subscription_id, provider, provider_transaction_id, amount, currency, status, payment_method, confirmed_at, created_at'
+    )
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+
+  return {
     data: (data ?? []).map((row) => ({
       id: String(row.id),
-      userId: String(row.user_id),
-      planCode: normalizePlanCode(planSlugById.get(String(row.plan_id))),
-      status: row.status as CandidateSubscription['status'],
-      startedAt: row.starts_at ? String(row.starts_at) : null,
-      expiresAt: row.expires_at ? String(row.expires_at) : null,
-      paymentReference: row.payment_id ? String(row.payment_id) : null,
-      serverVerifiedAt: row.updated_at ? String(row.updated_at) : null,
+      userId: row.user_id ? String(row.user_id) : null,
+      subscriptionId: row.subscription_id ? String(row.subscription_id) : null,
+      provider: row.provider ? String(row.provider) : null,
+      providerTransactionId: row.provider_transaction_id ? String(row.provider_transaction_id) : null,
+      amount: Number(row.amount || 0),
+      currency: String(row.currency || 'XAF'),
+      status: String(row.status || ''),
+      paymentMethod: row.payment_method ? String(row.payment_method) : null,
+      confirmedAt: row.confirmed_at ? String(row.confirmed_at) : null,
+      createdAt: String(row.created_at || ''),
+    })),
+    error: null,
+  };
+}
+
+export async function listAdminActivityLogs(
+  limit = 15
+): Promise<ServiceResult<AdminActivityLog[]>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: [], error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { data, error } = await client
+    .from('admin_activity_logs')
+    .select('id, admin_id, action, entity_type, entity_id, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+
+  return {
+    data: (data ?? []).map((row) => ({
+      id: String(row.id),
+      adminId: row.admin_id ? String(row.admin_id) : null,
+      action: String(row.action || ''),
+      entityType: String(row.entity_type || ''),
+      entityId: row.entity_id ? String(row.entity_id) : null,
+      createdAt: String(row.created_at || ''),
     })),
     error: null,
   };
@@ -657,7 +858,7 @@ export async function listAllProfiles(): Promise<ServiceResult<UserProfile[]>> {
   const [profilesRes, rolesRes] = await Promise.all([
     client
       .from('profiles')
-      .select('id, email, full_name, phone, account_status, created_at')
+      .select('id, email, full_name, phone, account_status, restriction_reason, created_at')
       .order('created_at', { ascending: false }),
     client.from('user_roles').select('user_id, role'),
   ]);
@@ -687,12 +888,37 @@ export async function listAllProfiles(): Promise<ServiceResult<UserProfile[]>> {
         fullName: row.full_name ? String(row.full_name) : null,
         phone: row.phone ? String(row.phone) : null,
         targetNclc: null,
+        accountStatus: row.account_status ? String(row.account_status) : null,
+        restrictionReason: row.restriction_reason ? String(row.restriction_reason) : null,
         role: roleMap.get(id) ?? 'candidate',
         createdAt: String(row.created_at || ''),
       };
     }),
     error: null,
   };
+}
+
+export async function updateProfileAccountStatus(
+  targetUserId: string,
+  accountStatus: 'active' | 'restricted' | 'suspended',
+  restrictionReason?: string | null
+): Promise<ServiceResult<boolean>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { error } = await client
+    .from('profiles')
+    .update({
+      account_status: accountStatus,
+      restriction_reason:
+        accountStatus === 'active' ? null : restrictionReason?.trim() || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', targetUserId);
+
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+  return { data: true, error: null };
 }
 
 export async function updateCandidateProfile(
@@ -760,6 +986,7 @@ export async function createExerciseSeries(payload: {
   categoryId?: string | null;
   title: string;
   description?: string | null;
+  displayOrder?: number;
   status: ContentStatus;
 }): Promise<ServiceResult<{ id: string }>> {
   const client = getSupabaseClient();
@@ -782,7 +1009,7 @@ export async function createExerciseSeries(payload: {
       title: payload.title.trim(),
       description: payload.description?.trim() || null,
       status: payload.status,
-      display_order: 1,
+      display_order: payload.displayOrder && payload.displayOrder > 0 ? payload.displayOrder : 1,
       updated_at: new Date().toISOString(),
     })
     .select('id')
@@ -798,6 +1025,7 @@ export async function updateExerciseSeries(
     categoryId?: string | null;
     title?: string;
     description?: string | null;
+    displayOrder?: number;
     status?: ContentStatus;
   }
 ): Promise<ServiceResult<boolean>> {
@@ -818,6 +1046,9 @@ export async function updateExerciseSeries(
       ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
       ...(updates.description !== undefined
         ? { description: updates.description?.trim() || null }
+        : {}),
+      ...(updates.displayOrder !== undefined && updates.displayOrder > 0
+        ? { display_order: updates.displayOrder }
         : {}),
       ...(updates.status ? { status: updates.status } : {}),
       updated_at: new Date().toISOString(),
@@ -847,6 +1078,7 @@ export interface SaveExercisePayload {
   methodology?: string | null;
   modelResponse?: string | null;
   status: ContentStatus;
+  displayOrder?: number;
   durationSeconds: number | null;
   preparationSeconds: number | null;
   minWords: number | null;
@@ -885,7 +1117,7 @@ export async function createExercise(
       instructions: payload.instructions.trim() || null,
       duration_minutes:
         payload.durationSeconds !== null ? Math.max(1, Math.round(payload.durationSeconds / 60)) : null,
-      display_order: 1,
+      display_order: payload.displayOrder && payload.displayOrder > 0 ? payload.displayOrder : 1,
       status: payload.status,
       updated_at: new Date().toISOString(),
     })
@@ -968,6 +1200,9 @@ export async function updateExercise(
       ...(payload.title !== undefined ? { title: payload.title.trim() } : {}),
       ...(payload.instructions !== undefined ? { instructions: payload.instructions.trim() || null } : {}),
       ...(payload.methodology !== undefined ? { description: payload.methodology?.trim() || null } : {}),
+      ...(payload.displayOrder !== undefined && payload.displayOrder > 0
+        ? { display_order: payload.displayOrder }
+        : {}),
       ...(payload.status ? { status: payload.status } : {}),
       ...(payload.durationSeconds !== undefined
         ? {
@@ -998,8 +1233,10 @@ export async function createExerciseQuestion(payload: {
   exerciseId: string;
   sortOrder: number;
   prompt: string;
-  options: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>;
-  correctOptionKey: 'A' | 'B' | 'C' | 'D';
+  questionType?: 'multiple_choice' | 'open_ended';
+  instructions?: string | null;
+  options?: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>;
+  correctOptionKey?: 'A' | 'B' | 'C' | 'D';
   audioUrl?: string | null;
   imageUrl?: string | null;
   documentUrl?: string | null;
@@ -1013,14 +1250,17 @@ export async function createExerciseQuestion(payload: {
     return { data: null, error: 'L’exercice et l’énoncé de la question sont obligatoires.' };
   }
 
+  const qType = payload.questionType ?? 'multiple_choice';
+
   const { data: qData, error: qError } = await client
     .from('exercise_questions')
     .insert({
       exercise_id: payload.exerciseId,
       question_text: payload.prompt.trim(),
-      question_type: 'multiple_choice',
+      question_type: qType,
+      instructions: payload.instructions?.trim() || null,
       points: payload.points ?? 1,
-      display_order: payload.sortOrder,
+      display_order: payload.sortOrder > 0 ? payload.sortOrder : 1,
       updated_at: new Date().toISOString(),
     })
     .select('id')
@@ -1029,27 +1269,30 @@ export async function createExerciseQuestion(payload: {
 
   const questionId = String(qData.id);
 
-  // Insert normalized options into `question_options`.
-  const { data: optRows, error: optErr } = await client
-    .from('question_options')
-    .insert(
-      payload.options.map((opt, idx) => ({
-        question_id: questionId,
-        option_text: opt.text.trim(),
-        display_order: idx + 1,
-      }))
-    )
-    .select('id, display_order');
-  if (optErr) return { data: null, error: translateSupabaseError(optErr.message) };
+  // Only create options and answer keys for multiple-choice questions (CO / CE).
+  if (qType === 'multiple_choice' && payload.options && payload.options.length > 0) {
+    const { data: optRows, error: optErr } = await client
+      .from('question_options')
+      .insert(
+        payload.options.map((opt, idx) => ({
+          question_id: questionId,
+          option_text: opt.text.trim(),
+          display_order: idx + 1,
+        }))
+      )
+      .select('id, display_order');
+    if (optErr) return { data: null, error: translateSupabaseError(optErr.message) };
 
-  // Record the correct answer key in private `question_option_keys`.
-  const correctOrder = { A: 1, B: 2, C: 3, D: 4 }[payload.correctOptionKey];
-  const correctOptionRow = (optRows ?? []).find((r) => Number(r.display_order) === correctOrder);
-  if (correctOptionRow) {
-    const { error: keyErr } = await client.from('question_option_keys').insert({
-      option_id: String(correctOptionRow.id),
-    });
-    if (keyErr) return { data: null, error: translateSupabaseError(keyErr.message) };
+    if (payload.correctOptionKey) {
+      const correctOrder = { A: 1, B: 2, C: 3, D: 4 }[payload.correctOptionKey];
+      const correctOptionRow = (optRows ?? []).find((r) => Number(r.display_order) === correctOrder);
+      if (correctOptionRow) {
+        const { error: keyErr } = await client.from('question_option_keys').insert({
+          option_id: String(correctOptionRow.id),
+        });
+        if (keyErr) return { data: null, error: translateSupabaseError(keyErr.message) };
+      }
+    }
   }
 
   // Attach optional per-question media in `exercise_media`.
@@ -1082,6 +1325,37 @@ export async function createExerciseQuestion(payload: {
   return { data: { id: questionId }, error: null };
 }
 
+export async function updateExerciseQuestion(
+  questionId: string,
+  updates: {
+    prompt?: string;
+    instructions?: string | null;
+    sortOrder?: number;
+    points?: number;
+  }
+): Promise<ServiceResult<boolean>> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { data: null, error: PENDING_SUPABASE_MESSAGE, pendingIntegration: true };
+  }
+  const { error } = await client
+    .from('exercise_questions')
+    .update({
+      ...(updates.prompt !== undefined ? { question_text: updates.prompt.trim() } : {}),
+      ...(updates.instructions !== undefined
+        ? { instructions: updates.instructions?.trim() || null }
+        : {}),
+      ...(updates.sortOrder !== undefined && updates.sortOrder > 0
+        ? { display_order: updates.sortOrder }
+        : {}),
+      ...(updates.points !== undefined ? { points: updates.points } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', questionId);
+  if (error) return { data: null, error: translateSupabaseError(error.message) };
+  return { data: true, error: null };
+}
+
 export async function deleteExerciseQuestion(questionId: string): Promise<ServiceResult<boolean>> {
   const client = getSupabaseClient();
   if (!client) {
@@ -1099,6 +1373,8 @@ export async function saveCorrectionRecord(payload: {
   body: string;
   modelResponse?: string | null;
   answerKey?: Record<string, string> | null;
+  status?: ContentStatus;
+  correctionType?: string;
   mediaPath?: string | null;
 }): Promise<ServiceResult<{ id: string }>> {
   const client = getSupabaseClient();
@@ -1117,8 +1393,9 @@ export async function saveCorrectionRecord(payload: {
     exercise_id: payload.exerciseId,
     title: payload.title.trim(),
     general_explanation: explanationText || null,
-    correction_type: payload.answerKey ? 'answer_key' : 'model_response',
-    status: 'published',
+    correction_type:
+      payload.correctionType || (payload.answerKey ? 'answer_key' : 'model_response'),
+    status: payload.status ?? 'draft',
     updated_at: new Date().toISOString(),
   };
 

@@ -19,6 +19,7 @@ import {
 } from '../../config/constants';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { useSignedMediaMap } from '../../hooks/useSignedMediaUrl';
 import { listExercises, listExerciseSeries } from '../../services/supabase/database';
 import {
   abandonExamSessionRpc,
@@ -73,7 +74,7 @@ export function ExpressionEcritePage() {
     if (!isConfigured) return;
     setLibraryLoading(true);
     setLibraryError(null);
-    const [sRes, eRes] = await Promise.all([listExerciseSeries('EE'), listExercises('EE', true)]);
+    const [sRes, eRes] = await Promise.all([listExerciseSeries('EE', true), listExercises('EE', true)]);
     if (sRes.error) setSeries([]);
     else if (sRes.data) setSeries(sRes.data);
     if (eRes.error) setExercises([]);
@@ -88,7 +89,7 @@ export function ExpressionEcritePage() {
     let mounted = true;
     setLibraryLoading(true);
     setLibraryError(null);
-    Promise.all([listExerciseSeries('EE'), listExercises('EE', true)]).then(([sRes, eRes]) => {
+    Promise.all([listExerciseSeries('EE', true), listExercises('EE', true)]).then(([sRes, eRes]) => {
       if (!mounted) return;
       if (sRes.error) setSeries([]);
       else if (sRes.data) setSeries(sRes.data);
@@ -146,6 +147,7 @@ export function ExpressionEcritePage() {
   const progressPct = Math.round((completedTasks / 3) * 100);
   const activeRange = getWordRange(activeTask);
   const isExamMode = view === 'exam';
+  const isLocked = sessionStatus === 'submitted' || sessionStatus === 'evaluated';
 
   const correctionGate = canUnlockCorrection({
     sessionStatus,
@@ -174,6 +176,7 @@ export function ExpressionEcritePage() {
   }
 
   function insertSpecialChar(char: string) {
+    if (isLocked) return;
     const el = textareaRef.current;
     if (!el) {
       setResponses((prev) => ({ ...prev, [activeTask]: prev[activeTask] + char }));
@@ -219,6 +222,7 @@ export function ExpressionEcritePage() {
   }
 
   async function handleSaveResponse() {
+    if (isLocked) return;
     if (!user || !isConfigured) {
       setSaveState({
         tone: 'err',
@@ -321,6 +325,11 @@ export function ExpressionEcritePage() {
   }
 
   const referenceResources = activeExercise?.resources ?? [];
+  const resourcePaths = [
+    ...(activeExercise?.documentUrl ? [activeExercise.documentUrl] : []),
+    ...referenceResources.map((r) => r.url),
+  ];
+  const signedResources = useSignedMediaMap(resourcePaths);
 
   return (
     <AppShell
@@ -492,6 +501,7 @@ export function ExpressionEcritePage() {
             <aside className="lg:col-span-3 space-y-3">
               <div className="lg:sticky lg:top-20 rounded-xl border border-[#E2E7F0] bg-white p-4 space-y-4">
                 <ExamTimer
+                  key={`ee-timer-${activeExercise?.id ?? 'empty'}-${activeExercise?.durationSeconds ?? MODULE_REFERENCE_SPECS.EE.durationSeconds}`}
                   label={t('Temps restant', 'Writing Exam Timer')}
                   initialSeconds={
                     activeExercise?.durationSeconds ?? MODULE_REFERENCE_SPECS.EE.durationSeconds
@@ -634,39 +644,99 @@ export function ExpressionEcritePage() {
                         ) : null}
 
                         {activeExercise?.documentUrl ? (
-                          <a
-                            href={activeExercise.documentUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E7F0] px-3.5 py-2.5 text-xs text-[#0B162C] hover:border-[#1D56EB]"
-                          >
-                            <span className="inline-flex items-center gap-2 truncate">
-                              <FileText className="w-4 h-4 text-[#1D56EB] shrink-0" aria-hidden="true" />
-                              <span className="truncate">
-                                {t('Document associé à la tâche', 'Document attached to task')}
-                              </span>
-                            </span>
-                            <ExternalLink className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
-                          </a>
+                          (() => {
+                            const docState = signedResources[activeExercise.documentUrl];
+                            if (docState?.loading || !docState) {
+                              return (
+                                <div className="rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3.5 py-2.5 text-xs text-[#64748B]">
+                                  {t(
+                                    'Génération du lien sécurisé du document...',
+                                    'Generating secure document link...'
+                                  )}
+                                </div>
+                              );
+                            }
+                            if (docState.error || !docState.url) {
+                              return (
+                                <div
+                                  role="alert"
+                                  className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+                                >
+                                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                                  <span>
+                                    {docState.error ||
+                                      t(
+                                        'Document associé inaccessible.',
+                                        'Attached document unavailable.'
+                                      )}
+                                  </span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <a
+                                href={docState.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E7F0] px-3.5 py-2.5 text-xs text-[#0B162C] hover:border-[#1D56EB]"
+                              >
+                                <span className="inline-flex items-center gap-2 truncate">
+                                  <FileText className="w-4 h-4 text-[#1D56EB] shrink-0" aria-hidden="true" />
+                                  <span className="truncate">
+                                    {t('Document associé à la tâche', 'Document attached to task')}
+                                  </span>
+                                </span>
+                                <ExternalLink className="w-3.5 h-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
+                              </a>
+                            );
+                          })()
                         ) : null}
 
-                        {referenceResources.map((res, idx) => (
-                          <a
-                            key={`${res.url}-${idx}`}
-                            href={res.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E7F0] px-3.5 py-2.5 text-xs text-[#0B162C] hover:border-[#1D56EB]"
-                          >
-                            <span className="inline-flex items-center gap-2 truncate">
-                              <FileText className="w-4 h-4 text-[#1D56EB] shrink-0" aria-hidden="true" />
-                              <span className="truncate">{res.label}</span>
-                            </span>
-                            <span className="font-mono text-[10px] uppercase text-[#64748B]">
-                              {res.type}
-                            </span>
-                          </a>
-                        ))}
+                        {referenceResources.map((res, idx) => {
+                          const resState = signedResources[res.url];
+                          if (resState?.loading || !resState) {
+                            return (
+                              <div
+                                key={`${res.url}-${idx}`}
+                                className="rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3.5 py-2.5 text-xs text-[#64748B]"
+                              >
+                                {res.label} — {t('signature en cours...', 'signing...')}
+                              </div>
+                            );
+                          }
+                          if (resState.error || !resState.url) {
+                            return (
+                              <div
+                                key={`${res.url}-${idx}`}
+                                role="alert"
+                                className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-xs text-[#991B1B]"
+                              >
+                                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                                <span>
+                                  {res.label} :{' '}
+                                  {resState.error || t('média inaccessible.', 'media unavailable.')}
+                                </span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <a
+                              key={`${res.url}-${idx}`}
+                              href={resState.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E7F0] px-3.5 py-2.5 text-xs text-[#0B162C] hover:border-[#1D56EB]"
+                            >
+                              <span className="inline-flex items-center gap-2 truncate">
+                                <FileText className="w-4 h-4 text-[#1D56EB] shrink-0" aria-hidden="true" />
+                                <span className="truncate">{res.label}</span>
+                              </span>
+                              <span className="font-mono text-[10px] uppercase text-[#64748B]">
+                                {res.type}
+                              </span>
+                            </a>
+                          );
+                        })}
 
                         {!activeExercise?.methodology &&
                         !activeExercise?.documentUrl &&
@@ -698,6 +768,18 @@ export function ExpressionEcritePage() {
 
               {/* Writing Editor */}
               <div className="rounded-xl border border-[#E2E7F0] bg-white p-5 space-y-4">
+                {isLocked ? (
+                  <div className="flex items-center gap-2 rounded-lg border border-[#E2E7F0] bg-[#F8FAFD] px-3 py-2 text-xs text-[#475569]">
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    <span>
+                      {t(
+                        'Session soumise : votre texte est verrouillé en lecture seule.',
+                        'Session submitted: your text is locked read-only.'
+                      )}
+                    </span>
+                  </div>
+                ) : null}
+
                 <div>
                   <div className="text-[11px] font-medium text-[#64748B] mb-2">
                     {t('Caractères spéciaux français', 'French Special Characters')}
@@ -707,8 +789,9 @@ export function ExpressionEcritePage() {
                       <button
                         key={char}
                         type="button"
+                        disabled={isLocked}
                         onClick={() => insertSpecialChar(char)}
-                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E7F0] bg-[#F8FAFD] text-sm font-medium text-[#0B162C] hover:border-[#1D56EB] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#E2E7F0] bg-[#F8FAFD] text-sm font-medium text-[#0B162C] hover:border-[#1D56EB] hover:bg-[#EFF6FF] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
                       >
                         {char}
                       </button>
@@ -719,7 +802,9 @@ export function ExpressionEcritePage() {
                 <textarea
                   ref={textareaRef}
                   value={text}
+                  disabled={isLocked}
                   onChange={(e) => {
+                    if (isLocked) return;
                     setResponses((prev) => ({
                       ...prev,
                       [activeTask]: e.target.value,
@@ -731,7 +816,7 @@ export function ExpressionEcritePage() {
                     `Rédigez votre réponse pour la tâche ${activeTask} (${activeRange.min}–${activeRange.max} mots)...`,
                     `Write your Task ${activeTask} response (${activeRange.min}–${activeRange.max} words)...`
                   )}
-                  className="w-full rounded-lg border border-[#CBD3E1] bg-white px-4 py-3 text-sm text-[#0B162C] leading-relaxed focus:border-[#1D56EB] focus:outline-none resize-y"
+                  className="w-full rounded-lg border border-[#CBD3E1] bg-white px-4 py-3 text-sm text-[#0B162C] leading-relaxed focus:border-[#1D56EB] focus:outline-none disabled:bg-[#F8FAFD] disabled:text-[#475569] disabled:cursor-not-allowed resize-y"
                 />
 
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2 border-t border-[#EEF2F7]">
@@ -762,8 +847,9 @@ export function ExpressionEcritePage() {
 
                   <button
                     type="button"
+                    disabled={isLocked || saveState.tone === 'saving'}
                     onClick={handleSaveResponse}
-                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1D56EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1746C4] transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1D56EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1746C4] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Save className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{t('Enregistrer la réponse', 'Save Response')}</span>
